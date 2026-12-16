@@ -566,6 +566,40 @@ export async function dispatchNotifications(options?: { dryRun?: boolean; simula
   });
 }
 
+export interface AdminBillDigestResponse {
+  enabled: boolean;
+  runTimeLocal: string;
+  todayISO: string;
+  todayUS: string;
+  recipient: string;
+  dueBills: { id: string; name: string; amount: number; currentBalance: number; due: string; status: string }[];
+  totalAmount: number;
+  subject: string;
+  body: string;
+  dedupKey: string;
+  alreadySent: boolean;
+  sentAt: string | null;
+}
+
+export async function fetchAdminBillDigest(date?: string) {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+  return requestJson<AdminBillDigestResponse>(`/notifications/admin-bill-digest${qs}`);
+}
+
+export async function sendAdminBillDigest(options?: { dryRun?: boolean; force?: boolean; targetDate?: string }) {
+  return requestJson<{
+    status: string;
+    message?: string;
+    error?: string;
+    retryable?: boolean;
+    sentAt?: string;
+    digest: AdminBillDigestResponse;
+  }>('/notifications/admin-bill-digest', {
+    method: 'POST',
+    body: JSON.stringify(options || {}),
+  });
+}
+
 export async function fetchBackups() {
   return requestJson<{
     backups: { id: string; createdAt: string; kind: string; filePath: string; summary: { adminMonthCount: number; spendingRowCount: number } }[];

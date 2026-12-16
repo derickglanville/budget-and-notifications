@@ -1,7 +1,32 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import nodemailer from 'nodemailer';
 import { getDb } from './db.mjs';
 
-function nyTodayISO(now = new Date()) {
+export function loadLocalEnv() {
+  for (const filename of ['.env.local', '.env']) {
+    const full = path.join(process.cwd(), filename);
+    if (!fs.existsSync(full)) continue;
+    const lines = fs.readFileSync(full, 'utf-8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (!process.env[key]) {
+        process.env[key] = val;
+      }
+    }
+  }
+}
+
+export function nyTodayISO(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/New_York',
     year: 'numeric',
@@ -14,6 +39,33 @@ function nyTodayISO(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
+export function nyTimeHHMM(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/New_York',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const hh = parts.find((p) => p.type === 'hour')?.value ?? '00';
+  const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  return `${hh}:${mm}`;
+}
+
+export function formatUSDateFromISO(isoDate) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-');
+  return `${m}/${d}/${y}`;
+}
+
+function formatCurrency(val) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(val || 0));
+}
+
 function diffDays(fromISO, toISO) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fromISO) || !/^\d{4}-\d{2}-\d{2}$/.test(toISO)) return NaN;
   return Math.round((Date.parse(`${toISO}T00:00:00Z`) - Date.parse(`${fromISO}T00:00:00Z`)) / 86400000);
@@ -21,6 +73,187 @@ function diffDays(fromISO, toISO) {
 
 export function buildDedupKey(ruleKey, recordId, dueDate, recipient) {
   return `${ruleKey}|${recordId}|${dueDate || 'none'}|${(recipient || '').toLowerCase()}`;
+}
+
+/**
+ * Builds the exact 6:30 PM Admin bill due reminder digest:
+ * Checks unpaid Admin bills due today (or specified targetISO) with currentBalance > 0.
+ */
+export function buildAdminBillDueDigest(now = new Date(), targetDateOverride = null) {
+  loadLocalEnv();
+  const db = getDb();
+  const todayISO = targetDateOverride || nyTodayISO(now);
+  const todayUS = formatUSDateFromISO(todayISO);
+  const currentMonth = todayISO.slice(0, 7);
+
+  const ruleRow = db.prepare("SELECT payload_json FROM notification_rules WHERE id = 'rule-admin-bill-due'").get();
+  const rule = ruleRow ? JSON.parse(ruleRow.payload_json) : null;
+  const recipient = process.env.ADMIN_BILL_REMINDER_TO || rule?.recipient || 'dglanville@gmail.com';
+  const enabled = rule ? Boolean(rule.enabled) : true;
+  const runTimeLocal = rule?.runTimeLocal || '18:30';
+
+  const monthRow = db.prepare('SELECT bills_json FROM admin_months WHERE month = ?').get(currentMonth);
+  const adminRow = db.prepare("SELECT state_json FROM clients WHERE client_id = 'admin'").get();
+  const adminState = adminRow ? JSON.parse(adminRow.state_json) : {};
+  const monthBills = monthRow ? JSON.parse(monthRow.bills_json) : adminState.bills || [];
+
+  const dueBills = monthBills
+    .filter((b) => {
+      if (b.status === 'Paid' || b.status === 'Paid Off') return false;
+      if (Number(b.currentBalance || 0) <= 0) return false;
+      return b.due === todayISO;
+    })
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+  const totalAmount = Math.round(dueBills.reduce((s, b) => s + Number(b.amount || 0), 0) * 100) / 100;
+  const count = dueBills.length;
+  const subject = 'Admin bill due reminder';
+  const lines = dueBills.map((b) => `- ${b.name}: ${formatCurrency(b.amount)}`);
+  const body =
+    count > 0
+      ? `Admin bill reminder ${todayUS}: ${count} unpaid due today (${formatCurrency(totalAmount)}).\n${lines.join('\n')}`
+      : `Admin bill reminder ${todayUS}: 0 unpaid bills with balance > $0.00 due today.`;
+
+  const dedupKey = buildDedupKey('admin-bill-due-daily', currentMonth, todayISO, recipient);
+  const alreadySentRow = db
+    .prepare("SELECT sent_at FROM notification_log WHERE dedup_key = ? AND status = 'sent'")
+    .get(dedupKey);
+
+  return {
+    enabled,
+    runTimeLocal,
+    todayISO,
+    todayUS,
+    recipient,
+    dueBills,
+    totalAmount,
+    subject,
+    body,
+    dedupKey,
+    alreadySent: Boolean(alreadySentRow),
+    sentAt: alreadySentRow?.sent_at || null,
+  };
+}
+
+/**
+ * Sends the 6:30 PM Admin bill due reminder via SMTP (Gmail) if unpaid bills with balance > 0 are due today.
+ * Deduplicates by date+recipient; failed sends remain retryable and are never marked 'sent'.
+ */
+export async function sendAdminBillDueReminder({
+  dryRun = false,
+  force = false,
+  now = new Date(),
+  targetDate = null,
+  transportOverride = null,
+} = {}) {
+  loadLocalEnv();
+  const db = getDb();
+  const digest = buildAdminBillDueDigest(now, targetDate);
+  const nowIso = new Date().toISOString();
+
+  if (!digest.enabled && !force) {
+    return { status: 'disabled', message: 'Admin bill due reminder rule is paused.', digest };
+  }
+  if (digest.dueBills.length === 0) {
+    return {
+      status: 'no_bills_due',
+      message: `No unpaid bills with balance > $0.00 due on ${digest.todayUS}. Email If Due skipped.`,
+      digest,
+    };
+  }
+  if (digest.alreadySent && !force && !dryRun) {
+    return {
+      status: 'already_sent',
+      message: `Reminder for ${digest.todayUS} already sent to ${digest.recipient} at ${digest.sentAt}.`,
+      digest,
+    };
+  }
+  if (dryRun) {
+    return { status: 'dry_run', message: 'Dry run preview generated (no email sent).', digest };
+  }
+
+  const upsertLog = db.prepare(`
+    INSERT INTO notification_log (
+      id, dedup_key, rule_key, record_id, record_title, due_date, recipient, status, message, error, sent_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(dedup_key) DO UPDATE SET
+      status = excluded.status,
+      message = excluded.message,
+      error = excluded.error,
+      sent_at = excluded.sent_at
+  `);
+
+  const smtpUser = process.env.SMTP_USER?.trim() || '';
+  const smtpPass = process.env.SMTP_PASS?.trim() || '';
+  const smtpHost = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+  const smtpPort = Number(process.env.SMTP_PORT || 465);
+  const smtpSecure = process.env.SMTP_SECURE !== 'false';
+
+  try {
+    let transporter = transportOverride;
+    if (!transporter) {
+      if (!smtpUser || !smtpPass) {
+        throw new Error(
+          'SMTP credentials missing. Add SMTP_USER and SMTP_PASS (Gmail App Password) to .env.local to send email.'
+        );
+      }
+      transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        auth: { user: smtpUser, pass: smtpPass },
+      });
+    }
+
+    await transporter.sendMail({
+      from: smtpUser || digest.recipient,
+      to: digest.recipient,
+      subject: digest.subject,
+      text: digest.body,
+    });
+
+    upsertLog.run(
+      crypto.randomUUID(),
+      digest.dedupKey,
+      'admin-bill-due-daily',
+      digest.todayISO,
+      `${digest.subject} (${digest.dueBills.length} bill${digest.dueBills.length === 1 ? '' : 's'})`,
+      digest.todayISO,
+      digest.recipient,
+      'sent',
+      digest.body,
+      '',
+      nowIso
+    );
+
+    return {
+      status: 'sent',
+      message: `Sent "${digest.subject}" to ${digest.recipient} (${digest.dueBills.length} bill(s)).`,
+      digest,
+      sentAt: nowIso,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    upsertLog.run(
+      crypto.randomUUID(),
+      digest.dedupKey,
+      'admin-bill-due-daily',
+      digest.todayISO,
+      `${digest.subject} (${digest.dueBills.length} bill${digest.dueBills.length === 1 ? '' : 's'})`,
+      digest.todayISO,
+      digest.recipient,
+      'failed',
+      digest.body,
+      errMsg,
+      nowIso
+    );
+    return {
+      status: 'failed',
+      retryable: true,
+      error: errMsg,
+      digest,
+    };
+  }
 }
 
 /**
@@ -73,22 +306,23 @@ export function evaluateNotificationCandidates(now = new Date()) {
     });
   };
 
-  // 1. Admin Bills due within window
+  // 1. Admin Bills due today with balance > 0 (for 6:30 PM daily digest)
   const billRule = ruleMap['admin-bill-due'];
   if (billRule?.enabled) {
     for (const bill of monthBills) {
       if (bill.status === 'Paid' || bill.status === 'Paid Off') continue;
+      if (Number(bill.currentBalance || 0) <= 0) continue;
       if (!bill.due) continue;
       const days = diffDays(today, bill.due);
-      if (days <= billRule.daysBefore) {
+      if (days <= 0) {
         pushCandidate(
           'admin-bill-due',
           bill.id,
           `Admin Bill: ${bill.name}`,
           bill.due,
-          days < 0
-            ? `Past due by ${Math.abs(days)} day(s). Amount: $${Number(bill.amount || 0).toFixed(2)}`
-            : `Due in ${days} day(s) on ${bill.due}. Amount: $${Number(bill.amount || 0).toFixed(2)}`,
+          days === 0
+            ? `Due today (${formatUSDateFromISO(bill.due)}): ${formatCurrency(bill.amount)} (Balance ${formatCurrency(bill.currentBalance)})`
+            : `Past due by ${Math.abs(days)} day(s). Amount: ${formatCurrency(bill.amount)} (Balance ${formatCurrency(bill.currentBalance)})`,
           Number(bill.amount || 0)
         );
       }
@@ -115,7 +349,7 @@ export function evaluateNotificationCandidates(now = new Date()) {
     }
   }
 
-  // 3. Home & Auto Insurance: 3 days before unpaid due date (with weekend shift: if due Mon/Sun/Sat check early)
+  // 3. Home & Auto Insurance: 3 days before unpaid due date (with weekend shift)
   const insRule = ruleMap['home-insurance-due'];
   if (insRule?.enabled) {
     const plans = adminState.insurancePlans || {};
@@ -123,7 +357,6 @@ export function evaluateNotificationCandidates(now = new Date()) {
       for (const rec of plan?.records || []) {
         if (rec.paidDate || rec.status === 'Paid' || rec.status === 'Cancelled') continue;
         const days = diffDays(today, rec.date);
-        // Weekend handling: extend window +2 days if today is Friday so Monday due dates notify before weekend
         const dayOfWeek = new Date(`${today}T12:00:00Z`).getUTCDay();
         const effectiveWindow = dayOfWeek === 5 ? insRule.daysBefore + 2 : insRule.daysBefore;
         if (days <= effectiveWindow && days >= -14) {
@@ -219,7 +452,6 @@ export function dispatchPendingNotifications({ simulateFailure = false, dryRun =
 
   for (const item of pending) {
     if (simulateFailure) {
-      // Section 11: A failed send remains retryable and must not be marked sent
       const errEntry = {
         id: crypto.randomUUID(),
         dedupKey: item.dedupKey,

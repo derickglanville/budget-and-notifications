@@ -14,10 +14,13 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import {
   dispatchNotifications,
+  fetchAdminBillDigest,
   fetchMediaBlob,
   fetchNotifications,
+  sendAdminBillDigest,
   updateNotificationRule,
   uploadMediaBlob,
+  type AdminBillDigestResponse,
 } from '../../services/api.ts';
 import type {
   AdminNoteReminder,
@@ -963,14 +966,23 @@ export const NotificationsCenterModal: React.FC<{
   const [rules, setRules] = useState<NotificationRuleConfig[]>([]);
   const [candidates, setCandidates] = useState<any[]>([]);
   const [logs, setLogs] = useState<NotificationDeliveryLog[]>([]);
+  const [digest, setDigest] = useState<AdminBillDigestResponse | null>(null);
+  const [recipientInput, setRecipientInput] = useState('dglanville@gmail.com');
   const [busy, setBusy] = useState(false);
 
   const load = async () => {
     try {
-      const res = await fetchNotifications();
+      const [res, dig] = await Promise.all([
+        fetchNotifications(),
+        fetchAdminBillDigest().catch(() => null),
+      ]);
       setRules(res.rules || []);
       setCandidates(res.candidates || []);
       setLogs(res.logs || []);
+      if (dig) {
+        setDigest(dig);
+        setRecipientInput(dig.recipient);
+      }
       onCountChange?.((res.candidates || []).filter((c) => !c.alreadySent).length);
     } catch {
       // offline fallback handled silently
@@ -998,6 +1010,31 @@ export const NotificationsCenterModal: React.FC<{
     }
   };
 
+  const handleSendDailyDigest = async (dryRun = false) => {
+    setBusy(true);
+    try {
+      const res = await sendAdminBillDigest({ dryRun });
+      pushToast({
+        tone: res.status === 'failed' ? 'error' : res.status === 'no_bills_due' ? 'info' : 'success',
+        title: res.status === 'failed' ? 'Email send failed (retryable)' : res.status === 'sent' ? 'Admin bill reminder emailed' : 'Daily 6:30 PM Digest',
+        detail: res.error || res.message || '',
+      });
+      await load();
+    } catch (err) {
+      pushToast({ tone: 'error', title: 'Failed to send reminder email', detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveRecipient = async () => {
+    const billRule = rules.find((r) => r.id === 'rule-admin-bill-due');
+    if (!billRule || !recipientInput.trim()) return;
+    await updateNotificationRule({ ...billRule, recipient: recipientInput.trim() });
+    pushToast({ tone: 'success', title: 'Updated reminder recipient', detail: recipientInput.trim() });
+    await load();
+  };
+
   const toggleRule = async (r: NotificationRuleConfig) => {
     const next = { ...r, enabled: !r.enabled };
     await updateNotificationRule(next);
@@ -1009,10 +1046,57 @@ export const NotificationsCenterModal: React.FC<{
       open={open}
       onClose={onClose}
       title="Notifications & Deduplicated Alert Center"
-      subtitle="Deduplication key: rule + record + dueDate + recipient · Failed sends remain retryable"
+      subtitle="Daily 6:30 PM ET bill reminder + deduplicated alerts · Failed sends remain retryable"
       size="xl"
     >
       <div className="space-y-4">
+        {/* Daily 6:30 PM Admin Bill Due Email Digest Card */}
+        {digest && (
+          <div className="space-y-2.5 rounded-xl border border-[#dcd8ce] bg-[#efece4] p-3.5 text-xs dark:border-slate-700 dark:bg-slate-800/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-[#1a1917] dark:text-slate-100">
+                  Daily 6:30 PM Admin Bill Due Email (Balance &gt; $0)
+                </div>
+                <div className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                  Checks unpaid bills due on {digest.todayUS} with balance &gt; $0.00 · Status:{' '}
+                  <strong>{digest.alreadySent ? `Sent at ${formatDateTimeNY(digest.sentAt)}` : digest.dueBills.length > 0 ? 'Pending' : 'None due today'}</strong>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="email"
+                  aria-label="Admin bill reminder recipient email"
+                  value={recipientInput}
+                  onChange={(e) => setRecipientInput(e.target.value)}
+                  className="w-48 rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveRecipient}
+                  className="rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-1.5 text-xs font-semibold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-900"
+                >
+                  Save Email
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleSendDailyDigest(false)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#17613b] disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Send Email Now
+                </button>
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#dcd8ce] bg-[#faf8f4] p-2.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900">
+              <div className="text-[#6b675e]">
+                <strong>Subject:</strong> {digest.subject} · <strong>To:</strong> {digest.recipient}
+              </div>
+              <pre className="mt-1 whitespace-pre-wrap font-mono text-[#1a1917] dark:text-slate-200">{digest.body}</pre>
+            </div>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-[#5c5953] dark:text-slate-400">
             Pending unsent alerts: <strong>{candidates.filter((c) => !c.alreadySent).length}</strong> / {candidates.length} evaluated

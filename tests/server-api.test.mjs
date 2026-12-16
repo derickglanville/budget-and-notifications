@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../server/index.mjs';
+import { buildAdminBillDueDigest, sendAdminBillDueReminder } from '../server/notifications.mjs';
 
 let server;
 let baseUrl;
@@ -104,4 +105,79 @@ test('Notifications dispatch deduplicates and keeps failed sends retryable', asy
     body: JSON.stringify({ dryRun: true }),
   }).then((r) => r.json());
   assert.equal(dry2.dispatchedCount, 0);
+});
+
+test('Daily 6:30 PM Admin bill due digest formats unpaid bills with balance > 0 and deduplicates sends', async () => {
+  const { getDb } = await import('../server/db.mjs');
+  const db = getDb();
+  const testBills = [
+    {
+      id: 'test-greensky',
+      name: 'Green Sky - Power Siding ($49,145.93)',
+      amount: 589,
+      currentBalance: 36612.98,
+      due: '2099-12-15',
+      status: 'Unpaid',
+    },
+    {
+      id: 'test-zerobal',
+      name: 'Zero Balance Utility',
+      amount: 50,
+      currentBalance: 0,
+      due: '2099-12-15',
+      status: 'Unpaid',
+    },
+    {
+      id: 'test-paid',
+      name: 'Already Paid Card',
+      amount: 100,
+      currentBalance: 500,
+      due: '2099-12-15',
+      status: 'Paid',
+    },
+  ];
+  db.prepare(`
+    INSERT OR REPLACE INTO admin_months (
+      month, monthly_budget_fund, monthly_cash_used, bills_json, updated_at, updated_by
+    ) VALUES ('2099-12', 5000, 1000, ?, '2099-12-01T00:00:00Z', 'test')
+  `).run(JSON.stringify(testBills));
+
+  try {
+    const digRes = await fetch(`${baseUrl}/api/notifications/admin-bill-digest?date=2099-12-15`).then((r) => r.json());
+    assert.equal(digRes.subject, 'Admin bill due reminder');
+    assert.equal(digRes.todayUS, '12/15/2099');
+    assert.equal(digRes.dueBills.length, 1);
+    assert.equal(digRes.dueBills[0].name, 'Green Sky - Power Siding ($49,145.93)');
+    assert.equal(
+      digRes.body,
+      'Admin bill reminder 12/15/2099: 1 unpaid due today ($589.00).\n- Green Sky - Power Siding ($49,145.93): $589.00'
+    );
+
+    const sentMessages = [];
+    const fakeTransport = {
+      async sendMail(msg) {
+        sentMessages.push(msg);
+        return { messageId: 'test-123' };
+      },
+    };
+    const send1 = await sendAdminBillDueReminder({
+      targetDate: '2099-12-15',
+      force: true,
+      transportOverride: fakeTransport,
+    });
+    assert.equal(send1.status, 'sent');
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].subject, 'Admin bill due reminder');
+
+    // Without force, second send for same date+recipient must be deduplicated
+    const send2 = await sendAdminBillDueReminder({
+      targetDate: '2099-12-15',
+      transportOverride: fakeTransport,
+    });
+    assert.equal(send2.status, 'already_sent');
+    assert.equal(sentMessages.length, 1);
+  } finally {
+    db.prepare("DELETE FROM notification_log WHERE dedup_key = ?").run(buildAdminBillDueDigest(new Date(), '2099-12-15').dedupKey);
+    db.prepare("DELETE FROM admin_months WHERE month = '2099-12'").run();
+  }
 });

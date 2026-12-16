@@ -4,7 +4,14 @@ import path from 'node:path';
 import express from 'express';
 import { getDb } from './db.mjs';
 import { seedDatabaseIfEmpty } from './seed.mjs';
-import { evaluateNotificationCandidates, dispatchPendingNotifications } from './notifications.mjs';
+import {
+  buildAdminBillDueDigest,
+  dispatchPendingNotifications,
+  evaluateNotificationCandidates,
+  loadLocalEnv,
+  nyTimeHHMM,
+  sendAdminBillDueReminder,
+} from './notifications.mjs';
 import {
   importCheckingCsvContent,
   importBudgetWorkbookBuffer,
@@ -496,6 +503,22 @@ export function createApp() {
     res.json(result);
   });
 
+  app.get('/api/notifications/admin-bill-digest', (req, res) => {
+    const targetDate = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : null;
+    const digest = buildAdminBillDueDigest(new Date(), targetDate);
+    res.json(digest);
+  });
+
+  app.post('/api/notifications/admin-bill-digest', async (req, res) => {
+    const { dryRun, force, targetDate } = req.body || {};
+    const result = await sendAdminBillDueReminder({
+      dryRun: Boolean(dryRun),
+      force: Boolean(force),
+      targetDate: typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate) ? targetDate : null,
+    });
+    res.json(result);
+  });
+
   // Backups & Admin JSON Transfer
   app.get('/api/backups', (_req, res) => {
     const rows = db.prepare('SELECT * FROM backups ORDER BY created_at DESC LIMIT 30').all();
@@ -702,8 +725,24 @@ export function createApp() {
 
 // Start server only when executed directly
 if (process.argv[1] && (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1].endsWith('index.mjs'))) {
+  loadLocalEnv();
   const app = createApp();
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[server] Budget & Notifications listening on http://localhost:${PORT} (LAN accessible on 0.0.0.0:${PORT})`);
   });
+
+  // Check every 60s if NY local time has reached configured daily run time (default 18:30 / 6:30 PM)
+  const checkDailyReminder = async () => {
+    try {
+      const preview = buildAdminBillDueDigest(new Date());
+      if (!preview.enabled || preview.alreadySent || preview.dueBills.length === 0) return;
+      if (nyTimeHHMM(new Date()) >= preview.runTimeLocal) {
+        const res = await sendAdminBillDueReminder();
+        console.log('[scheduler] 6:30 PM Admin bill due reminder result:', res.status, res.message || res.error || '');
+      }
+    } catch (err) {
+      console.error('[scheduler] Admin bill reminder check error:', err);
+    }
+  };
+  setInterval(checkDailyReminder, 60 * 1000);
 }
