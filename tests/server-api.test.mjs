@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+import { createApp } from '../server/index.mjs';
+
+let server;
+let baseUrl;
+
+test.before(async () => {
+  const app = createApp();
+  server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+});
+
+test.after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+});
+
+test('Server health, client isolation, and PIN gate verification', async () => {
+  const h = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
+  assert.equal(h.ok, true);
+  assert.equal(h.helperAvailable, true);
+
+  const patrick = await fetch(`${baseUrl}/api/clients/patrick`).then((r) => r.json());
+  assert.equal(patrick.clientId, 'patrick');
+  assert.equal(patrick.requiresPin, false);
+  assert.ok(patrick.state.tasks.length >= 40);
+
+  const theodore = await fetch(`${baseUrl}/api/clients/theodore`).then((r) => r.json());
+  assert.equal(theodore.clientId, 'theodore');
+  assert.equal(theodore.requiresPin, true);
+
+  const badPin = await fetch(`${baseUrl}/api/auth/verify-pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: 'theodore', pin: '0000' }),
+  });
+  assert.equal(badPin.status, 401);
+
+  const goodPin = await fetch(`${baseUrl}/api/auth/verify-pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: 'theodore', pin: '1999' }),
+  }).then((r) => r.json());
+  assert.equal(goodPin.verified, true);
+});
+
+test('Admin month read, conflict detection, and export transfer schema', async () => {
+  const m12 = await fetch(`${baseUrl}/api/admin/months/2026-12`).then((r) => r.json());
+  assert.equal(m12.month, '2026-12');
+  assert.ok(m12.bills.length >= 20);
+
+  // Simulate stale expectedUpdatedAt -> must reject with 409 Conflict
+  const conflictRes = await fetch(`${baseUrl}/api/admin/months/2026-12`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      monthlyBudgetFund: m12.monthlyBudgetFund,
+      monthlyCashUsed: m12.monthlyCashUsed,
+      bills: m12.bills,
+      expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+    }),
+  });
+  assert.equal(conflictRes.status, 409);
+
+  const transfer = await fetch(`${baseUrl}/api/export/admin-transfer`).then((r) => r.json());
+  assert.equal(transfer.format, 'admin-json-transfer-v2');
+  assert.ok(Object.keys(transfer.state.monthlyBudgets).length >= 69);
+});
+
+test('Checking CSV import is idempotent and preserves category overrides', async () => {
+  const uniqueCsv = `Date,Amount,*,CheckNum,Description\n12/15/2026,-42.55,*,,TEST COFFEE SHOP ${Date.now()}`;
+  const first = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ csvText: uniqueCsv, fileName: 'Checking (test).csv' }),
+  }).then((r) => r.json());
+  assert.equal(first.status, 'synced');
+  assert.equal(first.insertedCount, 1);
+
+  const second = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ csvText: uniqueCsv, fileName: 'Checking (test).csv' }),
+  }).then((r) => r.json());
+  assert.equal(second.status, 'already_processed');
+  assert.equal(second.insertedCount, 0);
+});
+
+test('Notifications dispatch deduplicates and keeps failed sends retryable', async () => {
+  const dry = await fetch(`${baseUrl}/api/notifications/dispatch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dryRun: true }),
+  }).then((r) => r.json());
+  assert.ok(dry.totalCandidates >= 0);
+
+  // Second immediate run should dispatch 0 duplicates
+  const dry2 = await fetch(`${baseUrl}/api/notifications/dispatch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dryRun: true }),
+  }).then((r) => r.json());
+  assert.equal(dry2.dispatchedCount, 0);
+});

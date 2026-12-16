@@ -1,0 +1,49 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isFamilyMember() {
+      return isSignedIn() && request.auth.token.email in [
+        'dglanville@gmail.com',
+        'patrick.glanville@gmail.com',
+        'theodore.glanville@gmail.com'
+      ];
+    }
+
+    function isAdminUser() {
+      return isSignedIn() && request.auth.token.email in [
+        'dglanville@gmail.com'
+      ];
+    }
+
+    // Patrick workspace: accessible to authorized family members
+    match /tracker_state/patrick-glanville {
+      allow read, write: if isFamilyMember();
+    }
+
+    // Theodore workspace: accessible to authorized family members
+    match /tracker_state/theodore-glanville {
+      allow read, write: if isFamilyMember();
+    }
+
+    // Admin workspace & all private Admin subcollections/documents: Admin only
+    match /tracker_state/admin-glanville {
+      allow read, write: if isAdminUser();
+      match /{subcollection=**} {
+        allow read, write: if isAdminUser();
+      }
+    }
+
+    match /tracker_state/{docId} {
+      allow read, write: if isAdminUser() && (
+        docId.matches('admin-.*') ||
+        docId.matches('car-service-.*') ||
+        docId == 'cellphone-history-notes' ||
+        docId == 'connectivity-test'
+      );
+    }
+  }
+}

@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  applyRecurringObligationsForMonth,
+  buildIndexedBalanceSeries,
+  calculateBillRowMetrics,
+  calculateMonthSummary,
+  copyMonthForward,
+  shouldDefaultHidden,
+} from '../src/utils/billMath.ts';
+import { escapeCSVCell, escapeHTML } from '../src/utils/money.ts';
+import { analyzeOilReadings, computeHDD, percentToGallons } from '../src/utils/oilMath.ts';
+import { summarizeIrregularPlan, summarizeSpending } from '../src/utils/spendingMath.ts';
+
+test('Admin month summary handles hidden bills, Paid Off, externally paid $0, and cash flow', () => {
+  const month = {
+    month: '2026-12',
+    monthlyBudgetFund: 5000,
+    monthlyCashUsed: 1000,
+    bills: [
+      {
+        id: '1',
+        name: 'Citi Simplicity',
+        type: 'Credit Card',
+        apr: '18',
+        amount: 120,
+        previousBalance: 4900,
+        currentBalance: 4797.3,
+        proposedAmount: 0,
+        creditLimit: 10000,
+        paidAmount: 120,
+        transactionNumber: 'TX1',
+        due: '2026-12-02',
+        paidDate: '2026-12-02',
+        status: 'Paid',
+        statusTracksPaidDate: true,
+        notes: '',
+        specialNote: '',
+        observation: '',
+        hidden: false,
+      },
+      {
+        id: '2',
+        name: 'YouTube TV',
+        type: 'Other',
+        apr: '',
+        amount: 89.99,
+        previousBalance: 0,
+        currentBalance: 0,
+        proposedAmount: 0,
+        creditLimit: 0,
+        paidAmount: 0,
+        transactionNumber: '',
+        due: '2026-12-01',
+        paidDate: '',
+        status: 'Unpaid',
+        statusTracksPaidDate: true,
+        notes: '',
+        specialNote: '',
+        observation: '',
+        hidden: true, // hidden bills remain in overall totals
+      },
+      {
+        id: '3',
+        name: "BJ's Club",
+        type: 'Other',
+        apr: '',
+        amount: 80,
+        previousBalance: 0,
+        currentBalance: 0,
+        proposedAmount: 0,
+        creditLimit: 0,
+        paidAmount: 0,
+        transactionNumber: '',
+        due: '2026-12-02',
+        paidDate: '',
+        status: 'Paid Off', // Paid Off is not active monthly due
+        statusTracksPaidDate: true,
+        notes: '',
+        specialNote: '',
+        observation: '',
+        hidden: true,
+      },
+      {
+        id: '4',
+        name: 'Home Insurance (Annual Dec 14)',
+        type: 'Taxes',
+        apr: '',
+        amount: 0,
+        previousBalance: 0,
+        currentBalance: 0,
+        proposedAmount: 0,
+        creditLimit: 0,
+        paidAmount: 0,
+        transactionNumber: '',
+        due: '2026-12-14',
+        paidDate: '2026-12-14',
+        status: 'Paid',
+        statusTracksPaidDate: true,
+        notes: 'Paid from another fund',
+        specialNote: '',
+        observation: '',
+        hidden: false,
+        externallyPaid: true,
+      },
+    ],
+  };
+
+  const sum = calculateMonthSummary(month, '2026-12-16');
+  assert.equal(sum.totalBills, 209.99); // 120 + 89.99 + 0 (Paid Off excluded)
+  assert.equal(sum.paidBills, 120);
+  assert.equal(sum.notMarkedPaid, 89.99);
+  assert.equal(sum.cashFlow, 3790.01); // 5000 - 209.99 - 1000
+  assert.equal(sum.covered, true);
+  assert.equal(sum.fundingGap, 0);
+  assert.equal(sum.pastDueCount, 1); // YouTube TV due 12-01 < 12-16
+
+  const extMetrics = calculateBillRowMetrics(month.bills[3]);
+  assert.equal(extMetrics.payMoreLabel, 'Paid');
+});
+
+test('Revolving interest, principal allocation, credit utilization, and zero-balance guard', () => {
+  const card = {
+    id: 'c1',
+    name: 'Amex',
+    type: 'Credit Card',
+    apr: '24',
+    amount: 300,
+    previousBalance: 6000,
+    currentBalance: 5820,
+    proposedAmount: 0,
+    creditLimit: 10000,
+    paidAmount: 300,
+    transactionNumber: '',
+    due: '2026-12-20',
+    paidDate: '2026-12-15',
+    status: 'Paid',
+    statusTracksPaidDate: true,
+    notes: '',
+    specialNote: '',
+    observation: '',
+    hidden: false,
+  };
+  const m = calculateBillRowMetrics(card, 'previous');
+  // 6000 * 24 / 100 / 12 = 120.00
+  assert.equal(m.estimatedInterest, 120);
+  assert.equal(m.estimatedPrincipal, 180); // 300 - 120
+  assert.equal(m.projectedRemainingBalance, 5820); // 6000 - 180
+  assert.equal(m.availableCredit, 4180); // 10000 - 5820
+  assert.equal(m.utilization, 58.2);
+  assert.equal(m.diff, -180);
+
+  // Zero balance & no credit limit
+  const zeroBill = { ...card, previousBalance: 0, currentBalance: 0, creditLimit: 0, paidAmount: 0, amount: 0, status: 'Unpaid' };
+  const zm = calculateBillRowMetrics(zeroBill);
+  assert.equal(zm.estimatedInterest, 0);
+  assert.equal(zm.availableCredit, 0);
+  assert.equal(zm.utilization, 0);
+});
+
+test('Pre-July 2026 default hidden bills, recurring Yorktown & Insurance, and Copy Forward', () => {
+  assert.equal(shouldDefaultHidden({ name: 'YouTube TV', hidden: false }, '2026-06'), true);
+  assert.equal(shouldDefaultHidden({ name: 'YouTube TV', hidden: false }, '2026-07'), false);
+
+  const dec2026 = applyRecurringObligationsForMonth([], '2026-12');
+  assert.equal(dec2026.length, 1);
+  assert.equal(dec2026[0].amount, 0);
+  assert.equal(dec2026[0].status, 'Paid');
+
+  const dec2027 = applyRecurringObligationsForMonth([], '2027-12');
+  assert.equal(dec2027[0].amount, 3600.72);
+  assert.equal(dec2027[0].status, 'Unpaid');
+
+  const jan2027 = applyRecurringObligationsForMonth([], '2027-01');
+  assert.equal(jan2027[0].amount, 4275.12);
+  assert.equal(jan2027[0].due, '2027-01-31');
+
+  const apr2027 = applyRecurringObligationsForMonth([], '2027-04');
+  assert.equal(apr2027[0].amount, 5032.19);
+  assert.equal(apr2027[0].due, '2027-04-30');
+
+  const sep2027 = applyRecurringObligationsForMonth([], '2027-09');
+  assert.equal(sep2027[0].amount, 4275.11);
+  assert.equal(sep2027[0].due, '2027-09-15');
+
+  const copied = copyMonthForward(
+    {
+      month: '2026-12',
+      monthlyBudgetFund: 5000,
+      monthlyCashUsed: 1000,
+      bills: [
+        {
+          id: 'b1',
+          templateKey: 'seed:chase',
+          name: 'Chase',
+          type: 'Credit Card',
+          apr: '20',
+          amount: 200,
+          previousBalance: 2000,
+          currentBalance: 1850,
+          proposedAmount: 50,
+          creditLimit: 5000,
+          paidAmount: 200,
+          transactionNumber: 'TX99',
+          due: '2026-12-20',
+          paidDate: '2026-12-15',
+          status: 'Paid',
+          statusTracksPaidDate: true,
+          notes: '',
+          specialNote: '',
+          observation: '',
+          hidden: false,
+        },
+      ],
+    },
+    '2027-01'
+  );
+  const chaseJan = copied.bills.find((b) => b.name === 'Chase');
+  assert.equal(chaseJan.previousBalance, 1850);
+  assert.equal(chaseJan.currentBalance, 1850);
+  assert.equal(chaseJan.paidAmount, 0);
+  assert.equal(chaseJan.paidDate, '');
+  assert.equal(chaseJan.status, 'Unpaid');
+  assert.equal(chaseJan.due, '2027-01-20');
+});
+
+test('Indexed Balance Progress uses 100 baseline and respects exclusions', () => {
+  const months = {
+    '2026-10': {
+      month: '2026-10',
+      monthlyBudgetFund: 5000,
+      monthlyCashUsed: 1000,
+      bills: [
+        { id: '1', name: 'Amex', type: 'Credit Card', currentBalance: 1000 },
+        { id: '2', name: 'Third Federal', type: 'Loan', currentBalance: 5000 },
+      ],
+    },
+    '2026-11': {
+      month: '2026-11',
+      monthlyBudgetFund: 5000,
+      monthlyCashUsed: 1000,
+      bills: [
+        { id: '1', name: 'Amex', type: 'Credit Card', currentBalance: 800 },
+        { id: '2', name: 'Third Federal', type: 'Loan', currentBalance: 4900 },
+      ],
+    },
+  };
+  const ser = buildIndexedBalanceSeries(months, ['2026-10', '2026-11'], {
+    excludeThirdFederal: true,
+    excludeYorktownTaxes: true,
+  });
+  assert.equal(ser.length, 1);
+  assert.equal(ser[0].name, 'Amex');
+  assert.equal(ser[0].points[0].index, 100);
+  assert.equal(ser[0].points[1].index, 80);
+});
+
+test('Heating Oil formulas: 275-gal conversion, Dec 5 to Dec 12 ~30.3 gal drop anomaly, HDD base 65', () => {
+  assert.equal(percentToGallons(23.5, 275), 64.63);
+  assert.equal(percentToGallons(12.5, 275), 34.38);
+  assert.equal(computeHDD(40), 25);
+  assert.equal(computeHDD(70), 0);
+
+  const oilAnalysis = analyzeOilReadings({
+    capacity: 275,
+    deliveries: [],
+    readings: [
+      { id: 'r1', date: '2026-12-05', time: '08:47', percent: 23.5, note: 'Below 1/4' },
+      { id: 'r2', date: '2026-12-12', time: '09:30', percent: 12.5, note: '1/8 mark' },
+    ],
+    weeklyEstimates: [],
+    maintenance: [],
+    heatingSystem: {},
+    investment: {},
+  });
+  // Newest first
+  const dec12 = oilAnalysis.intervals[0];
+  assert.equal(dec12.gallonsUsed, 30.25); // 64.63 - 34.38 = 30.25 (~30.3 gal)
+  assert.equal(dec12.isAnomaly, true);
+});
+
+test('Spending classification excludes debt & transfers from direct spending and escapes CSV/HTML', () => {
+  const txs = [
+    { id: 't1', date: '2026-12-02', description: 'WHOLEFDS', deposit: null, deduct: -150, balance: 850, category: 'Groceries', kind: 'spending' },
+    { id: 't2', date: '2026-12-03', description: 'CHASE CREDIT CRD', deposit: null, deduct: -400, balance: 450, category: 'Credit-card and loan payments', kind: 'debt' },
+    { id: 't3', date: '2026-12-04', description: 'ONLINE TRANSFER', deposit: null, deduct: -200, balance: 250, category: 'Own-account transfer', kind: 'transfer' },
+  ];
+  const s = summarizeSpending(txs, ['Groceries', 'Custom Unused'], {});
+  assert.equal(s.directSpending, 150);
+  assert.equal(s.debtPayments, 400);
+  assert.equal(s.ownAccountTransfers, 200);
+  assert.equal(s.totalBankOutflow, 750);
+  assert.deepEqual(s.zeroSpendingCategories, ['Custom Unused']);
+
+  const plan = summarizeIrregularPlan([{ name: 'Oil', amount: 500 }], 5000, s.directSpending);
+  assert.equal(plan.plannedTotal, 500);
+  assert.equal(plan.budgetAfterPlanned, 4500);
+  assert.equal(plan.bankDirectSpendingToDate, 150);
+
+  assert.equal(escapeCSVCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+  assert.equal(escapeHTML('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;');
+});

@@ -1,0 +1,27 @@
+# Dependencies & Build
+node_modules/
+dist/
+
+# Local SQLite database & automated backups (NEVER commit private data)
+data/
+backups/
+
+# Private raw exports, specifications, workbooks, CSVs, PDFs, and credentials
+app-complete-data-*.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.pem
+*service-account*.json
+.env
+.env.local
+.env.*.local
+
+# OS & Editor
+.DS_Store
+Thumbs.db
