@@ -104,7 +104,7 @@ export async function fetchHealth(): Promise<HealthResponse> {
       return {
         ok: true,
         appVersion: '2.0.0',
-        siteBuildVersion: '2026.12.16-pages',
+        siteBuildVersion: '2026.12.16-v4',
         serverTime: new Date().toISOString(),
         serverSaveTime: new Date().toISOString(),
         archiveManifestVersion: 'firestore-live',

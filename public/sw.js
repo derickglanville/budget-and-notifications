@@ -1,9 +1,9 @@
-const CACHE_NAME = 'budget-notifications-shell-v3';
-const SHELL_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE_NAME = 'budget-notifications-shell-v4';
+const STATIC_ICON_ASSETS = ['./manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ICON_ASSETS)).then(() => self.skipWaiting())
   );
 });
 
@@ -18,8 +18,17 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Never cache /api/ requests so server freshness is never spoofed by SW
-  if (url.pathname.startsWith('/api/')) return;
+  // Never cache /api/ or version.json requests so freshness is never spoofed by SW
+  if (url.pathname.startsWith('/api/') || url.pathname.endsWith('/version.json')) return;
+
+  // Always bypass HTTP cache for HTML/navigation so iPad/iPhone acquire new deployments immediately
+  if (event.request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-store' }).catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then((res) => {

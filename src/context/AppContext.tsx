@@ -139,7 +139,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [diagnostics, setDiagnostics] = useState<DataStoreDiagnostics>({
     appVersion: '2.0.0',
-    siteBuildVersion: '2026.12.16-v2',
+    siteBuildVersion: '2026.12.16-v4',
     source: 'local-cache',
     serverSaveTime: '',
     archiveManifestVersion: '',

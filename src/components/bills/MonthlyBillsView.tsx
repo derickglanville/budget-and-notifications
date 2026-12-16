@@ -503,36 +503,36 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
         <thead className="sticky top-0 z-10 text-[#4a463f] dark:text-slate-200">
           <tr>
             <th className="sticky left-0 z-20 min-w-[140px]">Bill</th>
-            <th>Type</th>
-            <th className="text-right">APR</th>
-            <th className="text-right">Int.</th>
-            <th className="text-right">Prin Paid</th>
+            <th title="Sorted chronologically by Due Date ascending">Due ▴</th>
+            <th className="text-right">Due $</th>
+            <th className="text-right">Paid $</th>
+            <th>Status</th>
+            <th>Paid Dt</th>
+            <th>Trans #</th>
+            <th>Notes</th>
             <th className="text-right">Prev Bal</th>
             <th className="text-right">Cur Bal</th>
             <th className="text-right">Diff</th>
+            <th className="text-right">APR</th>
+            <th className="text-right">Int.</th>
+            <th className="text-right">Prin Paid</th>
             <th className="text-right">Limit</th>
-            <th className="text-right">Due $</th>
-            <th className="text-right">Paid $</th>
-            <th>Trans #</th>
-            <th>Notes</th>
+            <th className="text-right">Util%</th>
             {showAllCols && (
               <>
                 <th className="text-right">Prop $</th>
                 <th>Pay More</th>
                 <th className="text-right">Avail</th>
+                <th className="text-right">Rec $</th>
               </>
             )}
-            <th className="text-right">Util%</th>
-            {showAllCols && <th className="text-right">Rec $</th>}
             {showExtraCols && (
               <>
                 <th>Exp. Payoff</th>
                 <th className="text-right">With Due</th>
               </>
             )}
-            <th>Due</th>
-            <th>Paid Dt</th>
-            <th>Status</th>
+            <th>Type</th>
             <th className="text-center">Act</th>
           </tr>
         </thead>
@@ -580,22 +580,93 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     </button>
                   </div>
                 </td>
-                <td className="whitespace-nowrap text-[10.5px] text-[#5c5953] dark:text-slate-400">
-                  {bill.type === 'Credit Card' ? 'Card' : bill.type === 'Merchant Card' ? 'Merch' : bill.type}
+                <td>
+                  <input
+                    type="date"
+                    aria-label={`${bill.name} Due Date`}
+                    value={bill.due || ''}
+                    onChange={(e) => updateBillField(bill.id, { due: e.target.value })}
+                    className="w-[104px] rounded border border-transparent bg-transparent px-0.5 py-0 hover:border-[#dcd8ce] focus:border-[#1f7a4c]"
+                  />
                 </td>
-                <td className="text-right">{m.apr ? `${m.apr}%` : '—'}</td>
-                <td className="text-right text-amber-700 dark:text-amber-300" title={m.interestIsEstimate ? 'Estimated' : 'Actual'}>
-                  {m.effectiveInterest > 0 ? `${formatUSD(m.effectiveInterest)}${m.interestIsEstimate ? '*' : ''}` : '—'}
+                <td className="text-right">
+                  <CurrencyCellInput
+                    ariaLabel={`${bill.name} Due Amount`}
+                    value={bill.amount ?? 0}
+                    onChange={(val) => updateBillField(bill.id, { amount: val })}
+                    className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right font-semibold dark:border-slate-700 dark:bg-slate-800"
+                  />
                 </td>
-                <td
-                  className="text-right text-emerald-700 dark:text-emerald-300"
-                  title={
-                    toNum(bill.paidAmount) > 0
-                      ? `Applied to principal after ${formatUSD(m.interestAllocatedFromPayment)} interest`
-                      : 'No payment entered'
-                  }
-                >
-                  {toNum(bill.paidAmount) > 0 ? formatUSD(m.effectivePrincipal) : '—'}
+                <td className="text-right">
+                  <CurrencyCellInput
+                    ariaLabel={`${bill.name} Paid Amount`}
+                    value={bill.paidAmount ?? 0}
+                    onChange={(val) => updateBillField(bill.id, { paidAmount: val })}
+                    className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </td>
+                <td>
+                  <div className="flex items-center gap-1">
+                    <select
+                      aria-label={`${bill.name} Status`}
+                      value={bill.status}
+                      onChange={(e) => updateBillField(bill.id, { status: e.target.value })}
+                      className={`rounded border px-1 py-0 text-[10.5px] font-semibold ${
+                        bill.status === 'Paid'
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                          : bill.status === 'Paid Off'
+                          ? 'border-[#dcd8ce] bg-[#edeae2] text-[#4a463f] dark:border-slate-700 dark:bg-slate-800'
+                          : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                      }`}
+                    >
+                      <option value="Unpaid">Unpaid</option>
+                      <option value="Paid">Paid</option>
+                      <option value="Paid Off">Paid Off</option>
+                      <option value="Draft">Draft</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => updateBillField(bill.id, { hidden: true })}
+                      title="Move to Hidden Bills"
+                      aria-label={`Move ${bill.name} to Hidden Bills`}
+                      className="rounded p-0.5 text-[#6b675e] hover:bg-[#e3dfd4] hover:text-[#1a1917] dark:hover:bg-slate-700 dark:hover:text-white"
+                    >
+                      <EyeOff className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </td>
+                <td>
+                  <input
+                    type="date"
+                    aria-label={`${bill.name} Paid Date`}
+                    value={bill.paidDate || ''}
+                    onChange={(e) => updateBillField(bill.id, { paidDate: e.target.value })}
+                    className="w-[104px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-0.5 py-0 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`${bill.name} Transaction Number`}
+                    value={bill.transactionNumber || ''}
+                    onChange={(e) => updateBillField(bill.id, { transactionNumber: e.target.value })}
+                    placeholder="Trans #"
+                    className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`${bill.name} Notes`}
+                    value={bill.notes || ''}
+                    onChange={(e) => updateBillField(bill.id, { notes: e.target.value })}
+                    placeholder="Notes..."
+                    className={`w-32 rounded border px-1 py-0 ${
+                      bill.notes === 'Good Payment'
+                        ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                        : bill.notes === 'Pay More'
+                        ? 'border-amber-300 bg-amber-50 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                        : 'border-[#e3dfd4] bg-transparent hover:border-[#dcd8ce] focus:border-[#1f7a4c] dark:border-slate-700'
+                    }`}
+                  />
                 </td>
                 <td className="text-right">
                   <CurrencyCellInput
@@ -616,47 +687,22 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                 <td className={`text-right font-medium ${m.diff < 0 ? 'text-emerald-600' : m.diff > 0 ? 'text-rose-600' : 'text-[#8c877c]'}`}>
                   {m.diff !== 0 ? formatUSD(m.diff) : '—'}
                 </td>
+                <td className="text-right">{m.apr ? `${m.apr}%` : '—'}</td>
+                <td className="text-right text-amber-700 dark:text-amber-300" title={m.interestIsEstimate ? 'Estimated' : 'Actual'}>
+                  {m.effectiveInterest > 0 ? `${formatUSD(m.effectiveInterest)}${m.interestIsEstimate ? '*' : ''}` : '—'}
+                </td>
+                <td
+                  className="text-right text-emerald-700 dark:text-emerald-300"
+                  title={
+                    toNum(bill.paidAmount) > 0
+                      ? `Applied to principal after ${formatUSD(m.interestAllocatedFromPayment)} interest`
+                      : 'No payment entered'
+                  }
+                >
+                  {toNum(bill.paidAmount) > 0 ? formatUSD(m.effectivePrincipal) : '—'}
+                </td>
                 <td className="text-right">{toNum(bill.creditLimit) > 0 ? formatUSD(bill.creditLimit) : '—'}</td>
-                <td className="text-right">
-                  <CurrencyCellInput
-                    ariaLabel={`${bill.name} Due Amount`}
-                    value={bill.amount ?? 0}
-                    onChange={(val) => updateBillField(bill.id, { amount: val })}
-                    className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right font-semibold dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </td>
-                <td className="text-right">
-                  <CurrencyCellInput
-                    ariaLabel={`${bill.name} Paid Amount`}
-                    value={bill.paidAmount ?? 0}
-                    onChange={(val) => updateBillField(bill.id, { paidAmount: val })}
-                    className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </td>
-                <td>
-                  <input
-                    aria-label={`${bill.name} Transaction Number`}
-                    value={bill.transactionNumber || ''}
-                    onChange={(e) => updateBillField(bill.id, { transactionNumber: e.target.value })}
-                    placeholder="Trans #"
-                    className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </td>
-                <td>
-                  <input
-                    aria-label={`${bill.name} Notes`}
-                    value={bill.notes || ''}
-                    onChange={(e) => updateBillField(bill.id, { notes: e.target.value })}
-                    placeholder="Notes..."
-                    className={`w-28 rounded border px-1 py-0 ${
-                      bill.notes === 'Good Payment'
-                        ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                        : bill.notes === 'Pay More'
-                        ? 'border-amber-300 bg-amber-50 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
-                        : 'border-transparent bg-transparent hover:border-[#dcd8ce] focus:border-[#1f7a4c]'
-                    }`}
-                  />
-                </td>
+                <td className="text-right">{toNum(bill.creditLimit) > 0 ? formatPercent(m.utilization) : '—'}</td>
                 {showAllCols && (
                   <>
                     <td className="text-right">
@@ -683,11 +729,8 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                       </span>
                     </td>
                     <td className="text-right">{toNum(bill.creditLimit) > 0 ? formatUSD(m.availableCredit) : '—'}</td>
+                    <td className="text-right">{m.recommendedAmount > 0 ? formatUSD(m.recommendedAmount) : '—'}</td>
                   </>
-                )}
-                <td className="text-right">{toNum(bill.creditLimit) > 0 ? formatPercent(m.utilization) : '—'}</td>
-                {showAllCols && (
-                  <td className="text-right">{m.recommendedAmount > 0 ? formatUSD(m.recommendedAmount) : '—'}</td>
                 )}
                 {showExtraCols && (
                   <>
@@ -695,50 +738,8 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     <td className="text-right">{formatUSD(m.withDueAmount)}</td>
                   </>
                 )}
-                <td>
-                  <input
-                    type="date"
-                    value={bill.due || ''}
-                    onChange={(e) => updateBillField(bill.id, { due: e.target.value })}
-                    className="w-[104px] rounded border border-transparent bg-transparent px-0.5 py-0 hover:border-[#dcd8ce] focus:border-[#1f7a4c]"
-                  />
-                </td>
-                <td>
-                  <input
-                    type="date"
-                    value={bill.paidDate || ''}
-                    onChange={(e) => updateBillField(bill.id, { paidDate: e.target.value })}
-                    className="w-[104px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-0.5 py-0 dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </td>
-                <td>
-                  <div className="flex items-center gap-1">
-                    <select
-                      value={bill.status}
-                      onChange={(e) => updateBillField(bill.id, { status: e.target.value })}
-                      className={`rounded border px-1 py-0 text-[10.5px] font-semibold ${
-                        bill.status === 'Paid'
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                          : bill.status === 'Paid Off'
-                          ? 'border-[#dcd8ce] bg-[#edeae2] text-[#4a463f] dark:border-slate-700 dark:bg-slate-800'
-                          : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
-                      }`}
-                    >
-                      <option value="Unpaid">Unpaid</option>
-                      <option value="Paid">Paid</option>
-                      <option value="Paid Off">Paid Off</option>
-                      <option value="Draft">Draft</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => updateBillField(bill.id, { hidden: true })}
-                      title="Move to Hidden Bills"
-                      aria-label={`Move ${bill.name} to Hidden Bills`}
-                      className="rounded p-0.5 text-[#6b675e] hover:bg-[#e3dfd4] hover:text-[#1a1917] dark:hover:bg-slate-700 dark:hover:text-white"
-                    >
-                      <EyeOff className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                <td className="whitespace-nowrap text-[10.5px] text-[#5c5953] dark:text-slate-400">
+                  {bill.type === 'Credit Card' ? 'Card' : bill.type === 'Merchant Card' ? 'Merch' : bill.type}
                 </td>
                 <td className="whitespace-nowrap text-center">
                   <button
@@ -767,24 +768,28 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             <td className="sticky left-0 bg-[#e9e5dc] dark:bg-slate-800">
               Totals ({visibleBills.length})
             </td>
-            <td colSpan={2} />
-            <td className="text-right">{formatUSD(gridTotals.estInterest)}</td>
-            <td className="text-right text-emerald-700 dark:text-emerald-300">{formatUSD(gridTotals.estPrincipal)}</td>
+            <td />
+            <td className="text-right">{formatUSD(gridTotals.dueAmt)}</td>
+            <td className="text-right">{formatUSD(gridTotals.paidAmt)}</td>
+            <td colSpan={4} />
             <td className="text-right">{formatUSD(gridTotals.prevBal)}</td>
             <td className="text-right">{formatUSD(gridTotals.curBal)}</td>
             <td className="text-right">{formatUSD(round2(gridTotals.curBal - gridTotals.prevBal))}</td>
+            <td />
+            <td className="text-right">{formatUSD(gridTotals.estInterest)}</td>
+            <td className="text-right text-emerald-700 dark:text-emerald-300">{formatUSD(gridTotals.estPrincipal)}</td>
             <td className="text-right">{formatUSD(gridTotals.limit)}</td>
-            <td className="text-right">{formatUSD(gridTotals.dueAmt)}</td>
-            <td className="text-right">{formatUSD(gridTotals.paidAmt)}</td>
-            <td colSpan={2} />
+            <td />
             {showAllCols && (
               <>
                 <td className="text-right">{formatUSD(gridTotals.proposed)}</td>
                 <td />
                 <td className="text-right">{formatUSD(gridTotals.avail)}</td>
+                <td />
               </>
             )}
-            <td colSpan={1 + (showAllCols ? 1 : 0) + (showExtraCols ? 2 : 0) + 4} />
+            {showExtraCols && <td colSpan={2} />}
+            <td colSpan={2} />
           </tr>
         </tfoot>
       </table>
@@ -1198,7 +1203,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                   >
                     {mobileActiveList.map((b, i) => (
                       <option key={b.id} value={i}>
-                        {i + 1}/{mobileActiveList.length}: {b.name} ({b.status})
+                        {i + 1}/{mobileActiveList.length}: {b.name} — Due {b.due ? b.due.slice(5) : '—'} ({b.status})
                       </option>
                     ))}
                   </select>
