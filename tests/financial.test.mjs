@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyBillFieldPatch,
   applyRecurringObligationsForMonth,
   buildIndexedBalanceSeries,
   calculateBillRowMetrics,
   calculateMonthSummary,
   copyMonthForward,
   shouldDefaultHidden,
+  sortBillsByDueDate,
 } from '../src/utils/billMath.ts';
 import { escapeCSVCell, escapeHTML } from '../src/utils/money.ts';
 import { analyzeOilReadings, computeHDD, percentToGallons } from '../src/utils/oilMath.ts';
-import { summarizeIrregularPlan, summarizeSpending } from '../src/utils/spendingMath.ts';
+import {
+  summarizeCreditCardProgress,
+  summarizeIrregularPlan,
+  summarizeSpending,
+} from '../src/utils/spendingMath.ts';
 
 test('Admin month summary handles hidden bills, Paid Off, externally paid $0, and cash flow', () => {
   const month = {
@@ -299,4 +305,83 @@ test('Spending classification excludes debt & transfers from direct spending and
 
   assert.equal(escapeCSVCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
   assert.equal(escapeHTML('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;');
+});
+
+test('summarizeCreditCardProgress computes balance totals, previous-month change, and Admin Diff', () => {
+  const prevMonth = {
+    month: '2026-11',
+    bills: [
+      { id: '1', name: 'American Express', type: 'Credit Card', previousBalance: 9000, currentBalance: 8847.96, status: 'Paid', hidden: false },
+      { id: '2', name: 'Barclay Uber', type: 'Credit Card', previousBalance: 2600, currentBalance: 2532.11, status: 'Paid', hidden: false },
+      { id: '3', name: 'Green Sky', type: 'Loan', previousBalance: 36897, currentBalance: 36612.98, status: 'Paid', hidden: false },
+    ],
+  };
+  const curMonth = {
+    month: '2026-12',
+    bills: [
+      { id: '1', name: 'American Express', type: 'Credit Card', previousBalance: 8845.97, currentBalance: 8182.72, status: 'Paid', hidden: false },
+      { id: '2', name: 'Barclay Uber', type: 'Credit Card', previousBalance: 59.81, currentBalance: 55.4, status: 'Paid', hidden: false },
+      { id: '3', name: 'Green Sky', type: 'Loan', previousBalance: 36605.59, currentBalance: 36319.33, status: 'Paid', hidden: false },
+    ],
+  };
+
+  const prog = summarizeCreditCardProgress(curMonth, prevMonth);
+  assert.equal(prog.cardsWithBalance, 2);
+  assert.equal(prog.recordedBalance, 8238.12); // 8182.72 + 55.40
+  assert.equal(prog.changeFromPrevious, -3141.95); // 8238.12 - (8847.96 + 2532.11)
+  assert.equal(prog.adminBillDiff, -953.92); // (8182.72 - 8845.97) + (55.40 - 59.81) + (36319.33 - 36605.59)
+  assert.equal(prog.rows[0].name, 'American Express');
+  assert.equal(prog.rows[0].change, -665.24);
+});
+
+test('sortBillsByDueDate orders chronologically and applyBillFieldPatch updates Cur Bal, Diff, and Notes', () => {
+  const base = [
+    { id: 'b', name: 'Late', due: '2026-12-25' },
+    { id: 'c', name: 'No Due', due: '' },
+    { id: 'a', name: 'Early', due: '2026-12-03' },
+  ];
+  const sorted = sortBillsByDueDate(base);
+  assert.deepEqual(
+    sorted.map((b) => b.id),
+    ['a', 'b', 'c']
+  );
+
+  // 4906 * 26.49 / 100 / 12 = 108.30 estimated interest
+  const citi = {
+    id: 'citi',
+    name: 'Citi Simplicity',
+    type: 'Credit Card',
+    apr: '26.49',
+    amount: 120,
+    previousBalance: 4906,
+    currentBalance: 4906,
+    proposedAmount: 0,
+    creditLimit: 10000,
+    paidAmount: 0,
+    transactionNumber: '',
+    due: '2026-12-02',
+    paidDate: '',
+    status: 'Unpaid',
+    statusTracksPaidDate: true,
+    notes: '',
+    specialNote: '',
+    observation: '',
+    hidden: false,
+  };
+
+  // Paying 115 (< 108.30 * 1.10 = 119.13) with Trans # and Paid Dt -> Cur Bal = 4906 - 115 + 108.30 = 4899.30, Diff = -6.70, Notes = Pay More
+  let updated = applyBillFieldPatch(citi, { paidAmount: 115 });
+  assert.equal(updated.currentBalance, 4899.3);
+  assert.equal(calculateBillRowMetrics(updated, 'previous').diff, -6.7);
+  updated = applyBillFieldPatch(updated, { transactionNumber: 'TX100' });
+  assert.equal(updated.notes, ''); // Paid Dt not entered yet
+  updated = applyBillFieldPatch(updated, { paidDate: '2026-12-02' });
+  assert.equal(updated.status, 'Paid');
+  assert.equal(updated.notes, 'Pay More');
+
+  // Paying 217 (>= 119.13) -> Cur Bal = 4906 - 217 + 108.30 = 4797.30, Diff = -108.70, Notes = Good Payment
+  const good = applyBillFieldPatch(updated, { paidAmount: 217 });
+  assert.equal(good.currentBalance, 4797.3);
+  assert.equal(calculateBillRowMetrics(good, 'previous').diff, -108.7);
+  assert.equal(good.notes, 'Good Payment');
 });

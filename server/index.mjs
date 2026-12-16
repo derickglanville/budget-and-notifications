@@ -10,6 +10,7 @@ import {
   importBudgetWorkbookBuffer,
   createServerBackup,
 } from './importers.mjs';
+import { executeReadOnlySqliteQuery, listSqliteTables } from './sqliteQuery.mjs';
 
 const PORT = Number(process.env.PORT || 3001);
 const APP_VERSION = '2.0.0';
@@ -530,6 +531,8 @@ export function createApp() {
         deletedBillNames: JSON.parse(m.deleted_names_json || '[]'),
         historicalImport: Boolean(m.historical_import),
         bills: JSON.parse(m.bills_json || '[]'),
+        updatedAt: m.updated_at,
+        updatedBy: m.updated_by,
       };
     }
     const adminState = adminRow ? JSON.parse(adminRow.state_json) : {};
@@ -658,6 +661,30 @@ export function createApp() {
   app.get('/api/jobs', (_req, res) => {
     const rows = db.prepare('SELECT * FROM job_runs ORDER BY finished_at DESC LIMIT 50').all();
     res.json({ jobs: rows });
+  });
+
+  // Read-only SQLite explorer endpoints
+  app.get('/api/sqlite/tables', (_req, res) => {
+    try {
+      res.json(listSqliteTables());
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/sqlite/query', (req, res) => {
+    const { sql, maxRows } = req.body || {};
+    try {
+      res.json(executeReadOnlySqliteQuery(sql, maxRows));
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: `API endpoint "${req.originalUrl}" not found on this server process. Restart the local server if you recently updated it.`,
+    });
   });
 
   // Serve built static frontend when dist exists

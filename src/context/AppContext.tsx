@@ -9,6 +9,7 @@ import type {
 } from '../types/index.ts';
 import {
   ApiError,
+  exportAdminTransfer,
   fetchAdminMonth,
   fetchAdminMonthsList,
   fetchClientWorkspace,
@@ -20,7 +21,12 @@ import {
 } from '../services/api.ts';
 import { getQueuedMutations } from '../utils/idb.ts';
 import { getCurrentMonthNY } from '../utils/dates.ts';
-import { subscribeFirebaseAuth } from '../services/firebaseClient.ts';
+import {
+  getFirebaseClients,
+  signInCloudWithGoogle,
+  subscribeFirebaseAuth,
+} from '../services/firebaseClient.ts';
+import { firestorePushLocalTransfer, firestoreSaveClientWorkspace } from '../services/firestoreSync.ts';
 
 export interface ToastMessage {
   id: string;
@@ -64,11 +70,15 @@ interface AppContextValue {
     updated: MonthlyBudget,
     auditEntries?: BillAuditEntry[],
     snapshotReason?: string,
-    forceOverwrite?: boolean
+    forceOverwrite?: boolean,
+    options?: { quiet?: boolean }
   ) => Promise<boolean>;
   syncLatest: () => Promise<void>;
+  syncAndPushToCloud: () => Promise<boolean>;
   loading: boolean;
   syncing: boolean;
+  pushingCloud: boolean;
+  cloudUserEmail: string | null;
   diagnostics: DataStoreDiagnostics;
   toasts: ToastMessage[];
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
@@ -120,8 +130,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [currentMonthData, setCurrentMonthData] = useState<MonthlyBudget | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [syncing, setSyncing] = useState<boolean>(false);
+  const [pushingCloud, setPushingCloud] = useState<boolean>(false);
+  const [cloudUserEmail, setCloudUserEmail] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const monthServerUpdatedAtRef = useRef<Record<string, string>>({});
+  const monthSaveChainRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const [diagnostics, setDiagnostics] = useState<DataStoreDiagnostics>({
     appVersion: '2.0.0',
@@ -219,6 +233,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedMonth(ym);
       try {
         const mb = await fetchAdminMonth(ym);
+        if (mb.updatedAt) {
+          monthServerUpdatedAtRef.current[ym] = mb.updatedAt;
+        }
         setCurrentMonthData(mb);
         if (mb.fromCache) {
           setDiagnostics((d) => ({ ...d, source: 'local-stale' }));
@@ -279,6 +296,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     let firstEvent = true;
     return subscribeFirebaseAuth((user) => {
+      setCloudUserEmail(user?.email || null);
       if (firstEvent) {
         firstEvent = false;
         if (!user) return;
@@ -290,11 +308,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [activeClient, currentUser, loadClientData, setCurrentUser]);
 
-  // Section 12: Hourly server refresh while active + foreground return refresh
+  // Section 12: Hourly server refresh while active + foreground/focus return refresh
+  const lastForegroundSyncRef = useRef<number>(0);
   useEffect(() => {
-    const onFocusOrVisible = () => {
+    const refreshIfDue = () => {
+      const now = Date.now();
+      if (now - lastForegroundSyncRef.current < 15_000) return;
+      lastForegroundSyncRef.current = now;
+      loadClientData(activeClient, selectedMonth);
+    };
+    const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        loadClientData(activeClient, selectedMonth);
+        refreshIfDue();
       }
     };
     const hourlyTimer = setInterval(() => {
@@ -302,10 +327,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadClientData(activeClient, selectedMonth);
       }
     }, 60 * 60 * 1000);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', refreshIfDue);
     return () => {
       clearInterval(hourlyTimer);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', refreshIfDue);
     };
   }, [activeClient, loadClientData, selectedMonth]);
 
@@ -361,6 +388,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!res.queuedOffline) {
             setServerUpdatedAt(res.updatedAt);
             await refreshDiagnostics(false, null);
+            if (res.cloudSyncError) {
+              pushToast({
+                tone: 'warning',
+                title: 'Saved locally, cloud upload failed',
+                detail: res.cloudSyncError,
+              });
+            }
           } else {
             await refreshDiagnostics(true, 'Offline — queued locally for sync.');
             pushToast({ tone: 'warning', title: 'Saved offline', detail: 'Changes queued and will sync when server returns.' });
@@ -392,60 +426,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updated: MonthlyBudget,
       auditEntries: BillAuditEntry[] = [],
       snapshotReason?: string,
-      forceOverwrite = false
+      forceOverwrite = false,
+      options?: { quiet?: boolean }
     ): Promise<boolean> => {
-      setSyncing(true);
-      const localTime = new Date().toISOString();
-      setCurrentMonthData(updated);
-      setDiagnostics((d) => ({ ...d, localEditTime: localTime }));
-      try {
-        const res = await saveAdminMonth(updated.month, {
-          monthlyBudgetFund: updated.monthlyBudgetFund,
-          monthlyCashUsed: updated.monthlyCashUsed,
-          bills: updated.bills,
-          copiedForwardFrom: updated.copiedForwardFrom,
-          deletedBillKeys: updated.deletedBillKeys,
-          deletedBillNames: updated.deletedBillNames,
-          expectedUpdatedAt: currentMonthData?.updatedAt || null,
-          forceOverwrite,
-          updatedBy: currentUser,
-          auditEntries,
-          snapshotReason,
-        });
-        setCurrentMonthData({ ...updated, updatedAt: res.updatedAt });
-        if (!availableMonths.includes(updated.month)) {
-          setAvailableMonths((prev) => [...prev, updated.month].sort().reverse());
-        }
-        await refreshDiagnostics(Boolean(res.queuedOffline), res.queuedOffline ? 'Queued offline' : null);
-        pushToast({
-          tone: res.queuedOffline ? 'warning' : 'success',
-          title: res.queuedOffline
-            ? `Saved ${updated.month} offline`
-            : `Saved ${res.billCount} bills for ${updated.month}`,
-          detail: res.queuedOffline
-            ? 'Server unreachable — queued for sync.'
-            : `Server commit at ${new Date(res.updatedAt).toLocaleTimeString()}`,
-        });
-        return true;
-      } catch (err) {
-        if (err instanceof ApiError && err.code === 'CONFLICT') {
-          const body = err.data as any;
-          setConflict({
-            type: 'month',
-            month: updated.month,
-            serverUpdatedAt: body.serverUpdatedAt,
-            localUpdatedAt: localTime,
-            serverPayload: body.serverMonth,
-            localPayload: updated,
+      const runSave = async (): Promise<boolean> => {
+        setSyncing(true);
+        const localTime = new Date().toISOString();
+        setCurrentMonthData(updated);
+        setDiagnostics((d) => ({ ...d, localEditTime: localTime }));
+        const expectedAt =
+          monthServerUpdatedAtRef.current[updated.month] ||
+          updated.updatedAt ||
+          currentMonthData?.updatedAt ||
+          null;
+        try {
+          const res = await saveAdminMonth(updated.month, {
+            monthlyBudgetFund: updated.monthlyBudgetFund,
+            monthlyCashUsed: updated.monthlyCashUsed,
+            bills: updated.bills,
+            copiedForwardFrom: updated.copiedForwardFrom,
+            deletedBillKeys: updated.deletedBillKeys,
+            deletedBillNames: updated.deletedBillNames,
+            expectedUpdatedAt: expectedAt,
+            forceOverwrite,
+            updatedBy: currentUser,
+            auditEntries,
+            snapshotReason,
           });
+          if (res.updatedAt) {
+            monthServerUpdatedAtRef.current[updated.month] = res.updatedAt;
+          }
+          setCurrentMonthData({ ...updated, updatedAt: res.updatedAt });
+          if (!availableMonths.includes(updated.month)) {
+            setAvailableMonths((prev) => [...prev, updated.month].sort().reverse());
+          }
+          await refreshDiagnostics(Boolean(res.queuedOffline), res.queuedOffline ? 'Queued offline' : null);
+          if ((res as any).cloudSyncError) {
+            pushToast({
+              tone: 'warning',
+              title: `Saved ${updated.month} locally, cloud upload failed`,
+              detail: (res as any).cloudSyncError,
+            });
+          } else if (!options?.quiet || res.queuedOffline) {
+            pushToast({
+              tone: res.queuedOffline ? 'warning' : 'success',
+              title: res.queuedOffline
+                ? `Saved ${updated.month} offline`
+                : `Saved ${res.billCount} bills for ${updated.month}`,
+              detail: res.queuedOffline
+                ? 'Server unreachable — queued for sync.'
+                : `${(res as any).cloudSynced ? 'Synced to PC & Cloud · ' : ''}Server commit at ${new Date(res.updatedAt).toLocaleTimeString()}`,
+            });
+          }
+          return true;
+        } catch (err) {
+          if (err instanceof ApiError && err.code === 'CONFLICT') {
+            const body = err.data as any;
+            setConflict({
+              type: 'month',
+              month: updated.month,
+              serverUpdatedAt: body.serverUpdatedAt,
+              localUpdatedAt: localTime,
+              serverPayload: body.serverMonth,
+              localPayload: updated,
+            });
+            return false;
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          pushToast({ tone: 'error', title: `Save failed for ${updated.month}`, detail: msg });
           return false;
+        } finally {
+          setSyncing(false);
         }
-        const msg = err instanceof Error ? err.message : String(err);
-        pushToast({ tone: 'error', title: `Save failed for ${updated.month}`, detail: msg });
-        return false;
-      } finally {
-        setSyncing(false);
-      }
+      };
+
+      const queued = monthSaveChainRef.current.then(runSave, runSave);
+      monthSaveChainRef.current = queued.catch(() => false);
+      return queued;
     },
     [availableMonths, currentMonthData?.updatedAt, currentUser, pushToast, refreshDiagnostics]
   );
@@ -464,6 +521,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [activeClient, loadClientData, pushToast, selectedMonth]);
 
+  const syncAndPushToCloud = useCallback(async (): Promise<boolean> => {
+    setPushingCloud(true);
+    setSyncing(true);
+    try {
+      let fb = getFirebaseClients();
+      if (!fb) {
+        throw new Error('Firebase is not configured. Open Cloud / Firebase to add your config.');
+      }
+      if (!fb.auth.currentUser) {
+        const user = await signInCloudWithGoogle();
+        setCloudUserEmail(user.email || null);
+        fb = getFirebaseClients();
+      }
+      const actorEmail = fb?.auth.currentUser?.email || currentUser;
+
+      // Step 1: Complete local sync first
+      await flushOfflineQueue();
+      await loadClientData(activeClient, selectedMonth);
+
+      // Step 2: Push Admin months + Patrick & Theodore workspaces to Firebase Firestore
+      const [transfer, patrickWs, theodoreWs] = await Promise.all([
+        exportAdminTransfer(),
+        fetchClientWorkspace('patrick').catch(() => null),
+        fetchClientWorkspace('theodore').catch(() => null),
+      ]);
+      const pushRes = await firestorePushLocalTransfer(transfer, actorEmail);
+      await Promise.all([
+        patrickWs?.state
+          ? firestoreSaveClientWorkspace('patrick', patrickWs.state, null, actorEmail, true).catch(() => {})
+          : Promise.resolve(),
+        theodoreWs?.state
+          ? firestoreSaveClientWorkspace('theodore', theodoreWs.state, null, actorEmail, true).catch(() => {})
+          : Promise.resolve(),
+      ]);
+
+      pushToast({
+        tone: 'success',
+        title: 'Synced & pushed to Firebase',
+        detail: `${pushRes.monthCount} monthly budgets uploaded — mobile devices can pull now.`,
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast({ tone: 'error', title: 'Push to Firebase failed', detail: msg });
+      return false;
+    } finally {
+      setSyncing(false);
+      setPushingCloud(false);
+    }
+  }, [activeClient, currentUser, loadClientData, pushToast, selectedMonth]);
+
   const resolveConflict = useCallback(
     async (choice: 'keep-server' | 'overwrite-server') => {
       if (!conflict) return;
@@ -472,7 +580,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setClientState(conflict.serverPayload as ClientState);
           setServerUpdatedAt(conflict.serverUpdatedAt);
         } else {
-          setCurrentMonthData(conflict.serverPayload as MonthlyBudget);
+          const srvMonth = conflict.serverPayload as MonthlyBudget;
+          if (srvMonth?.month && srvMonth?.updatedAt) {
+            monthServerUpdatedAtRef.current[srvMonth.month] = srvMonth.updatedAt;
+          }
+          setCurrentMonthData(srvMonth);
         }
         setConflict(null);
         pushToast({ tone: 'info', title: 'Loaded newer server version' });
@@ -522,8 +634,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadMonth,
         saveMonth,
         syncLatest,
+        syncAndPushToCloud,
         loading,
         syncing,
+        pushingCloud,
+        cloudUserEmail,
         diagnostics,
         toasts,
         pushToast,

@@ -1,5 +1,19 @@
-import type { BankTransaction, SpendingPlanItem } from '../types/index.ts';
+import type { BankTransaction, BillRecord, MonthlyBudget, SpendingPlanItem } from '../types/index.ts';
+import { getBillIdentityKey, shouldDefaultHidden } from './billMath.ts';
 import { fromCents, round2, toCents, toNum } from './money.ts';
+
+export interface CategoryDetail {
+  category: string;
+  directAmount: number;
+  directCount: number;
+  depositAmount: number;
+  depositCount: number;
+  debtAmount: number;
+  debtCount: number;
+  transferAmount: number;
+  transferCount: number;
+  percentOfDirect: number;
+}
 
 export interface SpendingSummary {
   directSpending: number;
@@ -9,6 +23,7 @@ export interface SpendingSummary {
   totalDeposits: number;
   categoryBreakdown: { category: string; amount: number; count: number; percent: number }[];
   zeroSpendingCategories: string[];
+  categoryDetails: Record<string, CategoryDetail>;
 }
 
 export function getEffectiveCategory(
@@ -40,22 +55,64 @@ export function summarizeSpending(
   let depositCents = 0;
 
   const byCategory = new Map<string, { cents: number; count: number }>();
+  const detailCents = new Map<
+    string,
+    {
+      directCents: number;
+      directCount: number;
+      depositCents: number;
+      depositCount: number;
+      debtCents: number;
+      debtCount: number;
+      transferCents: number;
+      transferCount: number;
+    }
+  >();
+
+  const getDetailBucket = (cat: string) => {
+    let b = detailCents.get(cat);
+    if (!b) {
+      b = {
+        directCents: 0,
+        directCount: 0,
+        depositCents: 0,
+        depositCount: 0,
+        debtCents: 0,
+        debtCount: 0,
+        transferCents: 0,
+        transferCount: 0,
+      };
+      detailCents.set(cat, b);
+    }
+    return b;
+  };
 
   for (const tx of transactions) {
     const cat = getEffectiveCategory(tx, overrides);
     const kind = getEffectiveKind(tx, cat);
     const depCents = tx.deposit ? Math.max(0, toCents(tx.deposit)) : 0;
     const dedCents = tx.deduct ? Math.abs(toCents(tx.deduct)) : 0;
+    const bucket = getDetailBucket(cat);
 
     depositCents += depCents;
+    if (depCents > 0) {
+      bucket.depositCents += depCents;
+      bucket.depositCount += 1;
+    }
 
     if (dedCents > 0) {
       if (kind === 'debt') {
         debtCents += dedCents;
+        bucket.debtCents += dedCents;
+        bucket.debtCount += 1;
       } else if (kind === 'transfer') {
         transferCents += dedCents;
+        bucket.transferCents += dedCents;
+        bucket.transferCount += 1;
       } else if (kind === 'spending') {
         directCents += dedCents;
+        bucket.directCents += dedCents;
+        bucket.directCount += 1;
         const cur = byCategory.get(cat) || { cents: 0, count: 0 };
         cur.cents += dedCents;
         cur.count += 1;
@@ -77,6 +134,23 @@ export function summarizeSpending(
   const activeSet = new Set(categoryBreakdown.map((c) => c.category));
   const zeroSpendingCategories = savedCategories.filter((c) => !activeSet.has(c));
 
+  const categoryDetails: Record<string, CategoryDetail> = {};
+  for (const cat of new Set([...savedCategories, ...detailCents.keys()])) {
+    const b = detailCents.get(cat);
+    categoryDetails[cat] = {
+      category: cat,
+      directAmount: b ? fromCents(b.directCents) : 0,
+      directCount: b?.directCount ?? 0,
+      depositAmount: b ? fromCents(b.depositCents) : 0,
+      depositCount: b?.depositCount ?? 0,
+      debtAmount: b ? fromCents(b.debtCents) : 0,
+      debtCount: b?.debtCount ?? 0,
+      transferAmount: b ? fromCents(b.transferCents) : 0,
+      transferCount: b?.transferCount ?? 0,
+      percentOfDirect: b && directCents > 0 ? round2((b.directCents / directCents) * 100) : 0,
+    };
+  }
+
   return {
     directSpending: fromCents(directCents),
     debtPayments: fromCents(debtCents),
@@ -85,6 +159,7 @@ export function summarizeSpending(
     totalDeposits: fromCents(depositCents),
     categoryBreakdown,
     zeroSpendingCategories,
+    categoryDetails,
   };
 }
 
@@ -100,5 +175,99 @@ export function summarizeIrregularPlan(
     monthlyBudgetFund: fromCents(mbfCents),
     budgetAfterPlanned: fromCents(mbfCents - plannedTotalCents),
     bankDirectSpendingToDate: round2(bankDirectSpendingToDate),
+  };
+}
+
+export interface CreditCardProgressRow {
+  key: string;
+  name: string;
+  type: string;
+  prevBalance: number;
+  curBalance: number;
+  change: number;
+  status: string;
+  hidden: boolean;
+}
+
+export interface CreditCardProgressSummary {
+  cardsWithBalance: number;
+  recordedBalance: number;
+  previousTotalBalance: number;
+  changeFromPrevious: number;
+  adminBillDiff: number;
+  rows: CreditCardProgressRow[];
+}
+
+function isCreditCardAccount(bill: Pick<BillRecord, 'type'>): boolean {
+  return bill.type === 'Credit Card' || bill.type === 'Merchant Card';
+}
+
+export function summarizeCreditCardProgress(
+  curMonth: Pick<MonthlyBudget, 'month' | 'bills'> | null | undefined,
+  prevMonth: Pick<MonthlyBudget, 'month' | 'bills'> | null | undefined
+): CreditCardProgressSummary {
+  const curBills = curMonth?.bills || [];
+  const prevBills = prevMonth?.bills || [];
+
+  const prevByKey = new Map<string, BillRecord>();
+  for (const b of prevBills) {
+    if (!isCreditCardAccount(b)) continue;
+    prevByKey.set(getBillIdentityKey(b), b);
+  }
+
+  const curByKey = new Map<string, BillRecord>();
+  for (const b of curBills) {
+    if (!isCreditCardAccount(b)) continue;
+    curByKey.set(getBillIdentityKey(b), b);
+  }
+
+  const allKeys = new Set([...curByKey.keys(), ...prevByKey.keys()]);
+  const rows: CreditCardProgressRow[] = [];
+
+  for (const key of allKeys) {
+    const cur = curByKey.get(key);
+    const prev = prevByKey.get(key);
+    const curBal = round2(Math.max(0, toNum(cur?.currentBalance)));
+    const prevBal = round2(Math.max(0, toNum(prev?.currentBalance)));
+    if (curBal <= 0 && prevBal <= 0) continue;
+
+    const status = !cur
+      ? 'Missing'
+      : cur.status === 'Paid Off'
+      ? 'Paid Off'
+      : 'Tracked';
+
+    rows.push({
+      key,
+      name: cur?.name || prev?.name || key,
+      type: cur?.type || prev?.type || 'Credit Card',
+      prevBalance: prevBal,
+      curBalance: curBal,
+      change: round2(curBal - prevBal),
+      status,
+      hidden: Boolean(cur?.hidden),
+    });
+  }
+
+  rows.sort((a, b) => b.curBalance - a.curBalance || b.prevBalance - a.prevBalance || a.name.localeCompare(b.name));
+
+  const cardsWithBalance = rows.filter((r) => r.curBalance > 0).length;
+  const recordedBalance = round2(rows.reduce((s, r) => s + r.curBalance, 0));
+  const previousTotalBalance = round2(rows.reduce((s, r) => s + r.prevBalance, 0));
+  const changeFromPrevious = round2(recordedBalance - previousTotalBalance);
+
+  const adminBillDiff = round2(
+    curBills
+      .filter((b) => !shouldDefaultHidden(b, curMonth?.month || ''))
+      .reduce((s, b) => s + (toNum(b.currentBalance) - toNum(b.previousBalance)), 0)
+  );
+
+  return {
+    cardsWithBalance,
+    recordedBalance,
+    previousTotalBalance,
+    changeFromPrevious,
+    adminBillDiff,
+    rows,
   };
 }

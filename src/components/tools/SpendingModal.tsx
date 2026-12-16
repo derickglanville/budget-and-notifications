@@ -3,8 +3,12 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarClock,
+  CreditCard,
   Download,
+  ExternalLink,
   FileSpreadsheet,
+  Info,
+  Maximize2,
   Plus,
   RefreshCw,
   Search,
@@ -14,19 +18,21 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import {
   addSpendingCategory,
+  fetchAdminMonth,
   fetchSpendingData,
   importBudgetWorkbook,
   importCheckingCsv,
   saveSpendingOverride,
   saveSpendingPlan,
 } from '../../services/api.ts';
-import type { BankTransaction, SpendingPlanItem } from '../../types/index.ts';
+import type { BankTransaction, MonthlyBudget, SpendingPlanItem } from '../../types/index.ts';
 import { DEFAULT_ADMIN_MBF } from '../../utils/billMath.ts';
 import { addMonthsYM, formatDateNY, formatDateTimeNY, formatMonthLabel } from '../../utils/dates.ts';
 import { escapeCSVCell, formatUSD, toNum } from '../../utils/money.ts';
 import {
   getEffectiveCategory,
   getEffectiveKind,
+  summarizeCreditCardProgress,
   summarizeIrregularPlan,
   summarizeSpending,
 } from '../../utils/spendingMath.ts';
@@ -48,6 +54,24 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [descFilter, setDescFilter] = useState('ALL');
   const [newCategoryName, setNewCategoryName] = useState('');
   const [showIrregular, setShowIrregular] = useState(false);
+  const [activeTab, setActiveTab] = useState<'spending' | 'cards'>('spending');
+  const [cardPopout, setCardPopout] = useState(false);
+  const [curAdminMonth, setCurAdminMonth] = useState<MonthlyBudget | null>(null);
+  const [prevAdminMonth, setPrevAdminMonth] = useState<MonthlyBudget | null>(null);
+  const [directTargetInput, setDirectTargetInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('bn_direct_spending_target') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [infoDetail, setInfoDetail] = useState<
+    | { kind: 'category'; category: string }
+    | { kind: 'metric'; metric: 'direct' | 'debt' | 'transfer' | 'outflow' | 'deposits' | 'target' }
+    | { kind: 'insight'; title: string; detail: string; category?: string }
+    | { kind: 'card-metric'; metric: 'count' | 'balance' | 'change' | 'diff' }
+    | null
+  >(null);
 
   useEffect(() => {
     if (open && selectedMonth) setMonth(selectedMonth);
@@ -56,12 +80,23 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const loadData = async (targetMonth = month, targetScope = scope) => {
     setLoading(true);
     try {
-      const res = await fetchSpendingData(targetMonth, targetScope);
+      const prevYM = addMonthsYM(targetMonth, -1);
+      const [res, curMb, prevMb] = await Promise.all([
+        fetchSpendingData(targetMonth, targetScope),
+        currentMonthData?.month === targetMonth
+          ? Promise.resolve(currentMonthData)
+          : fetchAdminMonth(targetMonth).catch(() => null),
+        currentMonthData?.month === prevYM
+          ? Promise.resolve(currentMonthData)
+          : fetchAdminMonth(prevYM).catch(() => null),
+      ]);
       setTransactions(res.transactions || []);
       setCategories(res.categories || []);
       setOverrides(res.overrides || {});
       setPlanItems(res.spendingPlan?.items || []);
       setLastImport(res.lastImport || null);
+      setCurAdminMonth(curMb);
+      setPrevAdminMonth(prevMb);
     } catch (err) {
       pushToast({
         tone: 'error',
@@ -123,6 +158,375 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         monthDirectSummary.directSpending
       ),
     [currentMonthData?.monthlyBudgetFund, monthDirectSummary.directSpending, planItems]
+  );
+
+  const prevMonthYM = useMemo(() => addMonthsYM(month, -1), [month]);
+  const cardProgress = useMemo(
+    () => summarizeCreditCardProgress(curAdminMonth, prevAdminMonth),
+    [curAdminMonth, prevAdminMonth]
+  );
+
+  const discretionarySummary = useMemo(() => {
+    const discretionaryNames = new Set(['Dining', 'Shopping and home', 'Subscription', 'Utilities and subscriptions']);
+    const total = summary.categoryBreakdown
+      .filter((c) => discretionaryNames.has(c.category))
+      .reduce((s, c) => s + c.amount, 0);
+    return {
+      total: Math.round(total * 100) / 100,
+      tenPercent: Math.round(total * 0.1 * 100) / 100,
+    };
+  }, [summary.categoryBreakdown]);
+
+  const directTargetAmount = useMemo(() => {
+    const num = Number(directTargetInput.replace(/[$,\s]/g, ''));
+    return Number.isFinite(num) && num > 0 ? num : null;
+  }, [directTargetInput]);
+
+  const handleTargetChange = (val: string) => {
+    setDirectTargetInput(val);
+    try {
+      if (val.trim()) {
+        localStorage.setItem('bn_direct_spending_target', val);
+      } else {
+        localStorage.removeItem('bn_direct_spending_target');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const categoryGuidance: Record<string, string> = {
+    'Other / review': 'Uncategorized or general bank outflows. Review these merchants and assign specific categories so totals stay accurate.',
+    Transportation: 'Fuel, tolls, parking, auto service, and transit purchases.',
+    'Utilities and subscriptions': 'Electric, internet, phone, streaming, and recurring household utility bills.',
+    'Shopping and home': 'Home improvement, retail stores, household supplies, and general merchandise.',
+    Dining: 'Restaurants, coffee shops, fast food, and takeout.',
+    Groceries: 'Supermarkets, wholesale clubs, and food markets.',
+    Medical: 'Pharmacies, copays, clinics, and medical providers.',
+    Subscription: 'Recurring digital memberships and media subscriptions.',
+    'ATM Withdrawal': 'Cash withdrawals from ATMs.',
+    Zelle: 'Person-to-person Zelle transfers (non-family transfers count as direct spending; family transfers are excluded).',
+    'Social Security Payment': 'Incoming Social Security deposits; excluded from direct spending.',
+    'Credit-card and loan payments': 'Payments toward credit cards and loans; tracked in Monthly Bills and excluded from direct spending to avoid double-counting.',
+    'Own-account transfer': 'Transfers between your own checking/savings accounts; excluded from direct spending.',
+    'Deposit / other': 'Bank deposits and inflows; excluded from direct spending.',
+  };
+
+  const infoModalContent = useMemo(() => {
+    if (!infoDetail) return null;
+    if (infoDetail.kind === 'category') {
+      const cat = infoDetail.category;
+      const detail = summary.categoryDetails[cat];
+      const matchingTx = filteredTx
+        .filter((t) => getEffectiveCategory(t, overrides) === cat)
+        .sort((a, b) => Math.abs(toNum(b.deduct) || toNum(b.deposit)) - Math.abs(toNum(a.deduct) || toNum(a.deposit)));
+
+      return {
+        title: cat,
+        subtitle: categoryGuidance[cat] || 'Custom spending category.',
+        stats: [
+          { label: 'Direct spending', value: formatUSD(detail?.directAmount ?? 0) },
+          { label: 'Share of direct', value: `${(detail?.percentOfDirect ?? 0).toFixed(1)}%` },
+          { label: 'Transactions', value: String(matchingTx.length) },
+          {
+            label:
+              (detail?.debtAmount ?? 0) > 0
+                ? 'Card/loan pmts'
+                : (detail?.transferAmount ?? 0) > 0
+                ? 'Transfers'
+                : 'Deposits',
+            value: formatUSD(
+              (detail?.debtAmount ?? 0) > 0
+                ? detail?.debtAmount ?? 0
+                : (detail?.transferAmount ?? 0) > 0
+                ? detail?.transferAmount ?? 0
+                : detail?.depositAmount ?? 0
+            ),
+          },
+        ],
+        transactions: matchingTx.slice(0, 10),
+        filterCategory: cat,
+      };
+    }
+
+    if (infoDetail.kind === 'insight') {
+      const cat = infoDetail.category;
+      const matchingTx = cat
+        ? filteredTx
+            .filter((t) => getEffectiveCategory(t, overrides) === cat)
+            .sort((a, b) => Math.abs(toNum(b.deduct)) - Math.abs(toNum(a.deduct)))
+        : [];
+      return {
+        title: infoDetail.title,
+        subtitle: infoDetail.detail,
+        stats: [
+          { label: 'Direct spending', value: formatUSD(summary.directSpending) },
+          { label: 'Largest category', value: summary.categoryBreakdown[0]?.category || '—' },
+        ],
+        transactions: matchingTx.slice(0, 8),
+        filterCategory: cat,
+      };
+    }
+
+    if (infoDetail.kind === 'card-metric') {
+      const cardMetricMap = {
+        count: {
+          title: 'Cards with a balance',
+          subtitle: `Count of Credit Card and Merchant Card accounts in ${month} with a recorded balance greater than $0 (hidden cards included).`,
+          value: String(cardProgress.cardsWithBalance),
+        },
+        balance: {
+          title: 'Recorded balance',
+          subtitle: `Combined Current Balance across all Credit Card and Merchant Card accounts in ${month}.`,
+          value: formatUSD(cardProgress.recordedBalance),
+        },
+        change: {
+          title: `Change from ${prevMonthYM}`,
+          subtitle: `Net balance change across tracked credit/merchant cards between ${prevMonthYM} (${formatUSD(cardProgress.previousTotalBalance)}) and ${month} (${formatUSD(cardProgress.recordedBalance)}).`,
+          value: formatUSD(cardProgress.changeFromPrevious),
+        },
+        diff: {
+          title: 'Admin bill Diff',
+          subtitle: `Sum of (Cur Bal − Prev Bal) across visible Admin Monthly Bills for ${month}.`,
+          value: formatUSD(cardProgress.adminBillDiff),
+        },
+      };
+      const cm = cardMetricMap[infoDetail.metric];
+      return {
+        title: cm.title,
+        subtitle: cm.subtitle,
+        stats: [
+          { label: cm.title, value: cm.value },
+          { label: 'Cards tracked', value: String(cardProgress.rows.length) },
+        ],
+        transactions: [],
+        filterCategory: undefined,
+      };
+    }
+
+    const metricMap = {
+      direct: {
+        title: 'Direct spending',
+        subtitle:
+          'Sum of checking outflows classified as direct purchases (excluding credit-card/loan payments, own-account transfers, and deposits).',
+        tx: filteredTx.filter((t) => toNum(t.deduct) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'spending'),
+      },
+      debt: {
+        title: 'Card and loan payments',
+        subtitle:
+          'Checking outflows paying down credit cards and loans. Excluded from direct spending to prevent double-counting card charges.',
+        tx: filteredTx.filter((t) => toNum(t.deduct) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'debt'),
+      },
+      transfer: {
+        title: 'Own-account transfers',
+        subtitle: 'Internal transfers between your checking and savings accounts. Excluded from direct spending.',
+        tx: filteredTx.filter((t) => toNum(t.deduct) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'transfer'),
+      },
+      outflow: {
+        title: 'Bank outflow shown',
+        subtitle: 'Total checking deductions shown in this view (Direct spending + Card/loan payments + Own-account transfers).',
+        tx: filteredTx.filter((t) => toNum(t.deduct) > 0),
+      },
+      deposits: {
+        title: 'Deposits',
+        subtitle: 'Incoming bank deposits (such as Social Security and transfers in). Excluded from direct spending.',
+        tx: filteredTx.filter((t) => toNum(t.deposit) > 0),
+      },
+      target: {
+        title: 'Monthly direct-spending target',
+        subtitle:
+          'Optional monthly cap for direct checking spending. Saved locally in your browser so you can track remaining room each month.',
+        tx: [],
+      },
+    };
+    const cfg = metricMap[infoDetail.metric];
+    const sorted = [...cfg.tx].sort(
+      (a, b) => Math.abs(toNum(b.deduct) || toNum(b.deposit)) - Math.abs(toNum(a.deduct) || toNum(a.deposit))
+    );
+    return {
+      title: cfg.title,
+      subtitle: cfg.subtitle,
+      stats: [
+        { label: 'Matching rows', value: String(sorted.length) },
+        {
+          label: 'Total',
+          value: formatUSD(
+            infoDetail.metric === 'direct'
+              ? summary.directSpending
+              : infoDetail.metric === 'debt'
+              ? summary.debtPayments
+              : infoDetail.metric === 'transfer'
+              ? summary.ownAccountTransfers
+              : infoDetail.metric === 'outflow'
+              ? summary.totalBankOutflow
+              : infoDetail.metric === 'deposits'
+              ? summary.totalDeposits
+              : directTargetAmount ?? 0
+          ),
+        },
+      ],
+      transactions: sorted.slice(0, 10),
+      filterCategory: undefined,
+    };
+  }, [cardProgress, directTargetAmount, filteredTx, infoDetail, month, overrides, prevMonthYM, summary]);
+
+  const renderCreditCardProgressContent = (inPopout = false) => (
+    <div className="space-y-3 rounded-2xl border border-[#e3dfd4] bg-[#faf8f4] p-4 dark:border-slate-800 dark:bg-slate-900/60">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">Credit-card progress</h3>
+          <p className="text-xs text-[#6b675e] dark:text-slate-400">
+            Saved Admin bill months, separate from Wells Fargo transactions
+          </p>
+        </div>
+        {!inPopout && (
+          <button
+            type="button"
+            onClick={() => setCardPopout(true)}
+            className="touch-target inline-flex items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#efece4] px-3 py-1.5 text-xs font-semibold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            Pop Out
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+          <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+            <span>Cards with a balance</span>
+            <button
+              type="button"
+              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'count' })}
+              aria-label="Cards with a balance info"
+              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+            >
+              <Info className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-0.5 text-base font-bold tabular-nums">{cardProgress.cardsWithBalance}</div>
+        </div>
+
+        <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+          <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+            <span>Recorded balance</span>
+            <button
+              type="button"
+              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'balance' })}
+              aria-label="Recorded balance info"
+              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+            >
+              <Info className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(cardProgress.recordedBalance)}</div>
+        </div>
+
+        <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+          <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+            <span>Change from {prevMonthYM}</span>
+            <button
+              type="button"
+              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'change' })}
+              aria-label={`Change from ${prevMonthYM} info`}
+              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+            >
+              <Info className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div
+            className={`mt-0.5 text-base font-bold tabular-nums ${
+              cardProgress.changeFromPrevious < 0
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : cardProgress.changeFromPrevious > 0
+                ? 'text-rose-600 dark:text-rose-400'
+                : ''
+            }`}
+          >
+            {formatUSD(cardProgress.changeFromPrevious)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+          <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+            <span>Admin bill Diff</span>
+            <button
+              type="button"
+              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'diff' })}
+              aria-label="Admin bill Diff info"
+              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+            >
+              <Info className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div
+            className={`mt-0.5 text-base font-bold tabular-nums ${
+              cardProgress.adminBillDiff < 0
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : cardProgress.adminBillDiff > 0
+                ? 'text-rose-600 dark:text-rose-400'
+                : ''
+            }`}
+          >
+            {formatUSD(cardProgress.adminBillDiff)}
+          </div>
+        </div>
+      </div>
+
+      <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+        Payments in Wells Fargo are cash outflows; the bill balance change also reflects charges, interest, and credits.
+        Hidden cards remain in these totals. A missing card record is not proof of payoff.
+      </p>
+
+      <div className="overflow-x-auto rounded-xl border border-[#dcd8ce] dark:border-slate-800">
+        <table className="spreadsheet-table w-full text-left text-xs">
+          <thead className="bg-[#edeae2] text-[#4a463f] dark:bg-slate-800 dark:text-slate-200">
+            <tr>
+              <th className="p-2.5">Card</th>
+              <th className="p-2.5 text-right">{prevMonthYM}</th>
+              <th className="p-2.5 text-right">{month}</th>
+              <th className="p-2.5 text-right">Change</th>
+              <th className="p-2.5">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
+            {cardProgress.rows.map((r) => (
+              <tr key={r.key} className="hover:bg-[#efece4] dark:hover:bg-slate-800/40">
+                <td className="p-2.5 font-semibold">
+                  {r.name}
+                  {r.hidden && (
+                    <span className="ml-1.5 rounded bg-[#edeae2] px-1.5 py-0.5 text-[10px] font-medium text-[#6b675e] dark:bg-slate-800 dark:text-slate-400">
+                      Hidden
+                    </span>
+                  )}
+                </td>
+                <td className="p-2.5 text-right">{formatUSD(r.prevBalance)}</td>
+                <td className="p-2.5 text-right font-semibold">{formatUSD(r.curBalance)}</td>
+                <td
+                  className={`p-2.5 text-right font-semibold ${
+                    r.change < 0
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : r.change > 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-[#6b675e]'
+                  }`}
+                >
+                  {formatUSD(r.change)}
+                </td>
+                <td className="p-2.5 text-[#5c5953] dark:text-slate-300">{r.status}</td>
+              </tr>
+            ))}
+            {cardProgress.rows.length === 0 && (
+              <tr>
+                <td colSpan={5} className="p-6 text-center text-[#6b675e]">
+                  No credit card records found for {month}.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 
   const handleOverrideCategory = async (tx: BankTransaction, newCat: string) => {
@@ -317,36 +721,120 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
           </div>
         </div>
 
+        {/* Sub-tabs: Spending & Categorization vs Credit-card progress */}
+        <div className="flex flex-wrap gap-2 border-b border-[#e3dfd4] pb-2.5 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveTab('spending')}
+            className={`touch-target rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'spending'
+                ? 'bg-[#1f7a4c] text-white'
+                : 'bg-[#edeae2] text-[#4a463f] hover:bg-[#e3dfd4] dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            Spending &amp; Categorization
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('cards')}
+            className={`touch-target inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'cards'
+                ? 'bg-[#1f7a4c] text-white'
+                : 'bg-[#edeae2] text-[#4a463f] hover:bg-[#e3dfd4] dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            <CreditCard className="h-3.5 w-3.5" />
+            Credit-card progress ({cardProgress.cardsWithBalance})
+          </button>
+        </div>
+
+        {activeTab === 'cards' ? (
+          renderCreditCardProgressContent(false)
+        ) : (
+          <>
         {/* Section 8 Separate Totals Cards */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-          <div className="rounded-lg border border-[#a7f3d0] bg-[#ecfdf5]/80 px-2.5 py-1.5 dark:border-teal-900 dark:bg-teal-950/30">
-            <div className="flex items-center justify-between text-[10px] leading-tight text-[#065f46] dark:text-teal-300">
-              <span className="font-medium">Direct Spending</span>
-              <span className="opacity-80">Excl. debt</span>
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+              <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+                <span>Direct spending</span>
+                <button
+                  type="button"
+                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'direct' })}
+                  aria-label="Direct spending info"
+                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.directSpending)}</div>
             </div>
-            <div className="text-sm leading-tight font-bold tabular-nums">{formatUSD(summary.directSpending)}</div>
-          </div>
-          <div className="rounded-lg border border-[#e3dfd4] bg-[#efece4] px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/50">
-            <div className="flex items-center justify-between text-[10px] leading-tight text-[#6b675e]">
-              <span className="font-medium">Card / Loan Pmts</span>
-              <span>Outflow</span>
+
+            <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+              <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+                <span>Card and loan payments</span>
+                <button
+                  type="button"
+                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'debt' })}
+                  aria-label="Card and loan payments info"
+                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.debtPayments)}</div>
             </div>
-            <div className="text-sm leading-tight font-bold tabular-nums">{formatUSD(summary.debtPayments)}</div>
-          </div>
-          <div className="rounded-lg border border-[#e3dfd4] bg-[#efece4] px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/50">
-            <div className="text-[10px] leading-tight font-medium text-[#6b675e]">Transfers</div>
-            <div className="text-sm leading-tight font-bold tabular-nums">{formatUSD(summary.ownAccountTransfers)}</div>
-          </div>
-          <div className="rounded-lg border border-[#e3dfd4] bg-[#efece4] px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/50">
-            <div className="text-[10px] leading-tight font-medium text-[#6b675e]">Bank Outflow</div>
-            <div className="text-sm leading-tight font-bold tabular-nums">{formatUSD(summary.totalBankOutflow)}</div>
-          </div>
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 dark:border-emerald-900 dark:bg-emerald-950/30">
-            <div className="text-[10px] leading-tight font-medium text-emerald-700 dark:text-emerald-300">Deposits</div>
-            <div className="text-sm leading-tight font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
-              {formatUSD(summary.totalDeposits)}
+
+            <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+              <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+                <span>Own-account transfers</span>
+                <button
+                  type="button"
+                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'transfer' })}
+                  aria-label="Own-account transfers info"
+                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.ownAccountTransfers)}</div>
+            </div>
+
+            <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
+              <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+                <span>Bank outflow shown</span>
+                <button
+                  type="button"
+                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'outflow' })}
+                  aria-label="Bank outflow shown info"
+                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.totalBankOutflow)}</div>
+            </div>
+
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 dark:border-emerald-900 dark:bg-emerald-950/30">
+              <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <span>Deposits</span>
+                <button
+                  type="button"
+                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'deposits' })}
+                  aria-label="Deposits info"
+                  className="rounded-full p-0.5 text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-0.5 text-base font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
+                {formatUSD(summary.totalDeposits)}
+              </div>
             </div>
           </div>
+          <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+            Direct spending excludes card payments and transfers to avoid treating them as new purchases. Purchases made directly on credit cards are not in this Wells Fargo sheet, so this is not a complete household-spending total.
+          </p>
         </div>
 
         {/* Irregular Spending Month-Specific Planner */}
@@ -433,50 +921,259 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
           </div>
         )}
 
-        {/* Where the direct spending went */}
-        <div className="rounded-xl border border-[#e3dfd4] p-3.5 dark:border-slate-800">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold uppercase tracking-wide text-[#5c5953] dark:text-slate-300">
-              Where the Direct Spending Went
-            </h3>
-            <form onSubmit={handleAddCategory} className="flex items-center gap-1.5">
-              <input
-                value={newCategoryName}
-                onChange={(e) => setNewCategoryName(e.target.value)}
-                placeholder="New custom category..."
-                className="rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-[#1f7a4c] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#17613b]"
-              >
-                + Add Category
-              </button>
-            </form>
-          </div>
-          <div className="space-y-1.5">
-            {summary.categoryBreakdown.map((c) => (
-              <div key={c.category} className="flex items-center gap-2 text-xs">
+        {/* Two-column Categorization & Ways to Reduce Spending */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          {/* Left: Where the direct spending went */}
+          <div className="rounded-2xl border border-[#e3dfd4] bg-[#faf8f4] p-4 lg:col-span-6 dark:border-slate-800 dark:bg-slate-900/60">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">
+                Where the direct spending went
+              </h3>
+              <form onSubmit={handleAddCategory} className="flex items-center gap-1.5">
+                <input
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  placeholder="New custom category..."
+                  className="w-36 rounded-lg border border-[#dcd8ce] bg-[#f6f4ef] px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
                 <button
-                  type="button"
-                  onClick={() => setCatFilter(catFilter === c.category ? 'ALL' : c.category)}
-                  className="w-44 truncate text-left font-medium hover:text-[#1f7a4c]"
+                  type="submit"
+                  className="rounded-lg bg-[#1f7a4c] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#17613b]"
                 >
-                  {c.category}
+                  + Add
                 </button>
-                <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[#edeae2] dark:bg-slate-800">
-                  <div className="h-full rounded-full bg-[#1f7a4c]" style={{ width: `${Math.max(2, c.percent)}%` }} />
-                </div>
-                <span className="w-24 text-right font-semibold tabular-nums">{formatUSD(c.amount)}</span>
-                <span className="w-12 text-right tabular-nums text-[#6b675e]">{c.percent.toFixed(0)}%</span>
-              </div>
-            ))}
-          </div>
-          {summary.zeroSpendingCategories.length > 0 && (
-            <div className="mt-2.5 text-[11px] text-[#6b675e]">
-              Saved categories with $0 direct spending: {summary.zeroSpendingCategories.join(', ')}
+              </form>
             </div>
-          )}
+
+            <div className="space-y-2.5">
+              {summary.categoryBreakdown.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#dcd8ce] p-3 text-center text-xs text-[#6b675e] dark:border-slate-700">
+                  No direct spending transactions in this filter.
+                </div>
+              ) : (
+                summary.categoryBreakdown.map((c) => {
+                  const isActiveFilter = catFilter === c.category;
+                  return (
+                    <div key={c.category} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setCatFilter(isActiveFilter ? 'ALL' : c.category)}
+                            className={`truncate text-left font-medium transition hover:text-[#1f7a4c] ${
+                              isActiveFilter ? 'font-bold text-[#1f7a4c] underline dark:text-emerald-400' : ''
+                            }`}
+                          >
+                            {c.category}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInfoDetail({ kind: 'category', category: c.category })}
+                            aria-label={`Details for ${c.category}`}
+                            title={`Inspect ${c.category} details`}
+                            className="shrink-0 rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-800"
+                          >
+                            <Info className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <span className="shrink-0 font-bold tabular-nums">{formatUSD(c.amount)}</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#e3dfd4] dark:bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-[#0f766e] transition-all dark:bg-teal-500"
+                          style={{ width: `${Math.max(2, c.percent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {summary.zeroSpendingCategories.length > 0 && (
+              <div className="mt-4 border-t border-[#e3dfd4] pt-3 dark:border-slate-800">
+                <div className="mb-2 text-[11px] font-bold text-[#5c5953] dark:text-slate-300">
+                  Other saved categories
+                </div>
+                <div className="space-y-2">
+                  {summary.zeroSpendingCategories.map((cat) => {
+                    const d = summary.categoryDetails[cat];
+                    const subtext =
+                      d && d.depositAmount > 0
+                        ? `${formatUSD(d.depositAmount)} deposited; excluded from direct spending`
+                        : d && d.debtAmount > 0
+                        ? `${formatUSD(d.debtAmount)} in card/loan payments; excluded from direct spending`
+                        : d && d.transferAmount > 0
+                        ? `${formatUSD(d.transferAmount)} in own-account transfers; excluded from direct spending`
+                        : scope === 'month'
+                        ? 'No direct spending in this month'
+                        : 'No direct spending in selection';
+                    return (
+                      <div key={cat} className="flex items-start justify-between gap-2 text-xs">
+                        <div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setCatFilter(catFilter === cat ? 'ALL' : cat)}
+                              className="font-medium hover:text-[#1f7a4c]"
+                            >
+                              {cat}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setInfoDetail({ kind: 'category', category: cat })}
+                              aria-label={`Details for ${cat}`}
+                              title={`Inspect ${cat} details`}
+                              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-800"
+                            >
+                              <Info className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-[11px] text-[#6b675e] dark:text-slate-400">{subtext}</div>
+                        </div>
+                        <span className="font-bold tabular-nums text-[#4a463f] dark:text-slate-200">$0.00</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right: Ways to reduce spending */}
+          <div className="flex flex-col justify-between rounded-2xl border border-[#e3dfd4] bg-[#faf8f4] p-4 lg:col-span-6 dark:border-slate-800 dark:bg-slate-900/60">
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">Ways to reduce spending</h3>
+
+              <ul className="list-disc space-y-2.5 pl-4 text-xs leading-relaxed text-[#2c2a27] dark:text-slate-200">
+                {summary.categoryBreakdown[0] && (
+                  <li>
+                    Largest direct-spending category:{' '}
+                    <strong>{summary.categoryBreakdown[0].category}</strong> (
+                    {formatUSD(summary.categoryBreakdown[0].amount)}). Review its largest transactions first.{' '}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInfoDetail({
+                          kind: 'insight',
+                          title: `Largest Category: ${summary.categoryBreakdown[0].category}`,
+                          detail: `Accounts for ${summary.categoryBreakdown[0].percent.toFixed(1)}% of direct spending (${summary.categoryBreakdown[0].count} transactions).`,
+                          category: summary.categoryBreakdown[0].category,
+                        })
+                      }
+                      aria-label="Largest category details"
+                      className="inline-flex align-middle rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                )}
+
+                <li>
+                  A 10% reduction across dining, shopping, and subscriptions would free about{' '}
+                  <strong>{formatUSD(discretionarySummary.tenPercent)}</strong> at this pace. Check which purchases can
+                  realistically change.{' '}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInfoDetail({
+                        kind: 'insight',
+                        title: 'Discretionary 10% Savings Opportunity',
+                        detail: `Combined Dining, Shopping & home, Utilities & subscriptions, and Subscription total is ${formatUSD(discretionarySummary.total)}. Trimming 10% frees ${formatUSD(discretionarySummary.tenPercent)}.`,
+                      })
+                    }
+                    aria-label="Discretionary savings details"
+                    className="inline-flex align-middle rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                  </button>
+                </li>
+
+                {(summary.categoryDetails['Other / review']?.directAmount ?? 0) > 0 && (
+                  <li>
+                    The <strong>Other / review</strong> category has{' '}
+                    <strong>{formatUSD(summary.categoryDetails['Other / review'].directAmount)}</strong>. Check these
+                    descriptions before relying on category totals.{' '}
+                    <button
+                      type="button"
+                      onClick={() => setInfoDetail({ kind: 'category', category: 'Other / review' })}
+                      aria-label="Other / review category details"
+                      className="inline-flex align-middle rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                )}
+              </ul>
+
+              <div className="space-y-1.5 border-t border-[#e3dfd4] pt-3 dark:border-slate-800">
+                <div className="flex items-center gap-1 text-xs font-bold text-[#1a1917] dark:text-slate-100">
+                  <label htmlFor="direct-spending-target">Monthly direct-spending target</label>
+                  <button
+                    type="button"
+                    onClick={() => setInfoDetail({ kind: 'metric', metric: 'target' })}
+                    aria-label="Monthly direct-spending target info"
+                    className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <input
+                  id="direct-spending-target"
+                  type="number"
+                  step="0.01"
+                  value={directTargetInput}
+                  onChange={(e) => handleTargetChange(e.target.value)}
+                  placeholder="Set a target (e.g. 2500)"
+                  className="w-full rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-800"
+                />
+                {directTargetAmount === null ? (
+                  <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                    Set a target to see how much room remains this month.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span
+                        className={`font-semibold ${
+                          directTargetAmount - summary.directSpending >= 0
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {directTargetAmount - summary.directSpending >= 0
+                          ? `${formatUSD(directTargetAmount - summary.directSpending)} room remaining under ${formatUSD(directTargetAmount)} target`
+                          : `${formatUSD(summary.directSpending - directTargetAmount)} over ${formatUSD(directTargetAmount)} target`}
+                      </span>
+                      <span className="tabular-nums text-[#6b675e]">
+                        {Math.round((summary.directSpending / directTargetAmount) * 100)}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#e3dfd4] dark:bg-slate-800">
+                      <div
+                        className={`h-full rounded-full ${
+                          summary.directSpending > directTargetAmount ? 'bg-rose-600' : 'bg-[#1f7a4c]'
+                        }`}
+                        style={{ width: `${Math.min(100, (summary.directSpending / directTargetAmount) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-4 pt-2">
+              <a
+                href="https://www.consumerfinance.gov/consumer-tools/spending-tracker/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-700 underline hover:text-indigo-900 dark:text-indigo-300"
+              >
+                CFPB spending-tracker guidance
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
         </div>
 
         {/* Filters */}
@@ -568,7 +1265,96 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
             </tbody>
           </table>
         </div>
+          </>
+        )}
       </div>
+
+      {/* Pop-out Credit-card progress modal */}
+      <Modal
+        open={cardPopout}
+        onClose={() => setCardPopout(false)}
+        title={`Credit-card progress — ${formatMonthLabel(month)}`}
+        subtitle={`Comparing ${prevMonthYM} → ${month} saved Admin credit & merchant card balances`}
+        size="full"
+      >
+        {renderCreditCardProgressContent(true)}
+      </Modal>
+
+      {/* Category & Metric Popout Info Modal */}
+      <Modal
+        open={Boolean(infoModalContent)}
+        onClose={() => setInfoDetail(null)}
+        title={infoModalContent?.title || 'Category Details'}
+        subtitle={infoModalContent?.subtitle}
+        size="md"
+      >
+        {infoModalContent && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {infoModalContent.stats.map((st) => (
+                <div
+                  key={st.label}
+                  className="rounded-xl border border-[#e3dfd4] bg-[#efece4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/60"
+                >
+                  <div className="text-[10px] font-medium text-[#6b675e] dark:text-slate-400">{st.label}</div>
+                  <div className="truncate text-sm font-bold tabular-nums">{st.value}</div>
+                </div>
+              ))}
+            </div>
+
+            {infoModalContent.transactions.length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="text-xs font-bold text-[#4a463f] dark:text-slate-300">
+                  Largest matching transactions ({infoModalContent.transactions.length})
+                </div>
+                <div className="max-h-64 overflow-auto rounded-xl border border-[#e3dfd4] dark:border-slate-800">
+                  <table className="spreadsheet-table text-left text-xs">
+                    <thead className="sticky top-0 bg-[#edeae2] dark:bg-slate-800">
+                      <tr>
+                        <th className="p-2">Date</th>
+                        <th className="p-2">Description</th>
+                        <th className="p-2 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
+                      {infoModalContent.transactions.map((tx, idx) => (
+                        <tr key={tx.id || idx}>
+                          <td className="whitespace-nowrap p-2">{formatDateNY(tx.date)}</td>
+                          <td className="max-w-[280px] truncate p-2" title={tx.description}>
+                            {tx.description}
+                          </td>
+                          <td className="p-2 text-right font-semibold">
+                            {tx.deduct ? formatUSD(Math.abs(toNum(tx.deduct))) : formatUSD(toNum(tx.deposit))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-[#dcd8ce] p-4 text-center text-xs text-[#6b675e] dark:border-slate-700">
+                No matching transactions in the current filter.
+              </div>
+            )}
+
+            {infoModalContent.filterCategory && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCatFilter(infoModalContent.filterCategory!);
+                    setInfoDetail(null);
+                  }}
+                  className="rounded-xl bg-[#1f7a4c] px-4 py-2 text-xs font-semibold text-white hover:bg-[#17613b]"
+                >
+                  Filter Table to “{infoModalContent.filterCategory}”
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </Modal>
   );
 };

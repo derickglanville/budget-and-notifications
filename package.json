@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite --host",
     "server": "node server/index.mjs",
+    "reseed": "node server/seed.mjs --force",
     "dev:all": "node scripts/dev-runner.mjs",
     "build": "vite build",
     "preview": "vite preview --host",

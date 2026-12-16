@@ -4,6 +4,7 @@ import {
   Bell,
   BookOpen,
   CheckCircle2,
+  CloudUpload,
   Database,
   FileBarChart2,
   History,
@@ -24,6 +25,7 @@ import { formatDateTimeNY } from '../../utils/dates.ts';
 
 interface TopHeaderProps {
   onOpenDataStore: () => void;
+  onOpenCloudSync?: () => void;
   onOpenProcessGuide: () => void;
   onOpenNotifications: () => void;
   onOpenMomMeds: () => void;
@@ -35,6 +37,7 @@ interface TopHeaderProps {
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
   onOpenDataStore,
+  onOpenCloudSync,
   onOpenProcessGuide,
   onOpenNotifications,
   onOpenMomMeds,
@@ -53,7 +56,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     deviceLayout,
     setDeviceLayout,
     syncLatest,
+    syncAndPushToCloud,
     syncing,
+    pushingCloud,
+    cloudUserEmail,
     diagnostics,
   } = useApp();
 
@@ -146,6 +152,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               )}
             </button>
 
+            {diagnostics.helperAvailable && !cloudUserEmail && onOpenCloudSync && (
+              <button
+                type="button"
+                onClick={onOpenCloudSync}
+                title="Sign in to Firebase so PC edits upload to your iPad automatically"
+                className="touch-target inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                Cloud Off · Sign In
+              </button>
+            )}
+
             {/* Notifications button */}
             <button
               type="button"
@@ -165,14 +182,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             {/* Sync Latest */}
             <button
               type="button"
-              disabled={syncing}
+              disabled={syncing || pushingCloud}
               onClick={syncLatest}
               className="touch-target inline-flex items-center gap-1.5 rounded-full bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-[#faf8f4] hover:bg-[#17613b] disabled:opacity-60"
               aria-label="Sync latest data from server"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span className="hidden md:inline">{syncing ? 'Syncing...' : 'Sync'}</span>
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing && !pushingCloud ? 'animate-spin' : ''}`} />
+              <span className="hidden md:inline">{syncing && !pushingCloud ? 'Syncing...' : 'Sync'}</span>
             </button>
+
+            {/* Push to Firebase after Sync (PC local server -> Firebase for mobile) */}
+            {diagnostics.helperAvailable && (
+              <button
+                type="button"
+                disabled={syncing || pushingCloud}
+                onClick={() => void syncAndPushToCloud()}
+                title="Sync latest data and push all local SQLite data to Firebase for mobile devices"
+                className="touch-target inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                aria-label="Sync and push data to Firebase"
+              >
+                <CloudUpload className={`h-3.5 w-3.5 ${pushingCloud ? 'animate-pulse' : ''}`} />
+                <span className="hidden md:inline">{pushingCloud ? 'Pushing...' : 'Push'}</span>
+              </button>
+            )}
 
             {/* 3-Mode Theme Pill: Light / Lite Dark / Dark */}
             <div

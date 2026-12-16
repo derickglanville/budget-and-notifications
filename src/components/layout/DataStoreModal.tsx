@@ -24,15 +24,19 @@ import { formatDateTimeNY } from '../../utils/dates.ts';
 import { checkStorageEstimate } from '../../utils/idb.ts';
 import { CloudAuthPanel } from './CloudAuthPanel.tsx';
 import { Modal } from './Modal.tsx';
+import { SqliteExplorerPanel } from './SqliteExplorerPanel.tsx';
+
+export type DataStoreTab = 'status' | 'cloud' | 'transfer' | 'backups' | 'audit' | 'sqlite';
 
 interface DataStoreModalProps {
   open: boolean;
   onClose: () => void;
+  initialTab?: DataStoreTab;
 }
 
-export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose }) => {
+export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose, initialTab = 'status' }) => {
   const { diagnostics, syncLatest, currentUser, pushToast, syncing } = useApp();
-  const [tab, setTab] = useState<'status' | 'cloud' | 'transfer' | 'backups' | 'audit'>('status');
+  const [tab, setTab] = useState<DataStoreTab>(initialTab);
   const [backups, setBackups] = useState<any[]>([]);
   const [auditLog, setAuditLog] = useState<BillAuditEntry[]>([]);
   const [storageInfo, setStorageInfo] = useState<{ usageMB: number; quotaMB: number } | null>(null);
@@ -65,8 +69,11 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose })
   };
 
   useEffect(() => {
-    if (open) loadTabData();
-  }, [open]);
+    if (open) {
+      setTab(initialTab);
+      loadTabData();
+    }
+  }, [open, initialTab]);
 
   const handleSaveBackup = async () => {
     setBusy(true);
@@ -184,8 +191,9 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose })
       open={open}
       onClose={onClose}
       title="Data Store, Sync Diagnostics & Backups"
-      subtitle="Authoritative server sync, versioned mobile JSON transfer, audit log, and recoverable snapshots"
-      size="lg"
+      subtitle="Authoritative server sync, versioned mobile JSON transfer, audit log, SQLite query, and recoverable snapshots"
+      size={tab === 'sqlite' ? 'xl' : 'lg'}
+      allowPopout={tab === 'sqlite'}
     >
       <div className="space-y-4">
         <div className="flex flex-wrap gap-2 border-b border-[#e3dfd4] pb-3 dark:border-slate-800">
@@ -195,6 +203,7 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose })
             { id: 'transfer', label: 'Mobile JSON Transfer' },
             { id: 'backups', label: `Backups (${backups.length})` },
             { id: 'audit', label: `Bill Audit (${auditLog.length})` },
+            { id: 'sqlite', label: 'SQLite Query' },
           ].map((t) => (
             <button
               key={t.id}
@@ -212,6 +221,8 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose })
         </div>
 
         {tab === 'cloud' && <CloudAuthPanel />}
+
+        {tab === 'sqlite' && <SqliteExplorerPanel />}
 
         {tab === 'status' && (
           <div className="space-y-4">

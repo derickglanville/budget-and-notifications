@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { getDb } from './db.mjs';
 
 const DEFAULT_SEED_FILE = path.join(process.cwd(), 'app-complete-data-2026-12-16.json');
@@ -17,11 +18,13 @@ export function computeTransactionId(tx, indexFallback = 0) {
   return crypto.createHash('sha256').update(base).digest('hex');
 }
 
-export function seedDatabaseIfEmpty(seedFilePath = DEFAULT_SEED_FILE) {
+export function seedDatabaseFromFile(seedFilePath = DEFAULT_SEED_FILE, { force = false } = {}) {
   const db = getDb();
-  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM clients').get();
-  if (countRow && countRow.cnt > 0) {
-    return { seeded: false, reason: 'already_populated' };
+  if (!force) {
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM clients').get();
+    if (countRow && countRow.cnt > 0) {
+      return { seeded: false, reason: 'already_populated' };
+    }
   }
 
   if (!fs.existsSync(seedFilePath)) {
@@ -34,6 +37,20 @@ export function seedDatabaseIfEmpty(seedFilePath = DEFAULT_SEED_FILE) {
 
   db.exec('BEGIN IMMEDIATE;');
   try {
+    if (force) {
+      // Clear seeded tables atomically while keeping backup metadata intact
+      db.exec(`
+        DELETE FROM clients;
+        DELETE FROM admin_months;
+        DELETE FROM admin_archives;
+        DELETE FROM spending_transactions;
+        DELETE FROM spending_meta;
+        DELETE FROM media_blobs;
+        DELETE FROM notification_rules;
+        DELETE FROM notification_log;
+        DELETE FROM job_runs;
+      `);
+    }
     const insertClient = db.prepare(`
       INSERT OR REPLACE INTO clients (client_id, updated_at, updated_by, pin_code, archive_version, state_json)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -324,6 +341,7 @@ export function seedDatabaseIfEmpty(seedFilePath = DEFAULT_SEED_FILE) {
     db.exec('COMMIT;');
     return {
       seeded: true,
+      forced: force,
       spendingRows: spendingRows.length,
       adminMonths: Object.keys(data.clients?.admin?.hydrated_state?.monthlyBudgets || {}).length,
     };
@@ -331,4 +349,17 @@ export function seedDatabaseIfEmpty(seedFilePath = DEFAULT_SEED_FILE) {
     db.exec('ROLLBACK;');
     throw err;
   }
+}
+
+export function seedDatabaseIfEmpty(seedFilePath = DEFAULT_SEED_FILE) {
+  return seedDatabaseFromFile(seedFilePath, { force: false });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const args = process.argv.slice(2);
+  const force = args.includes('--force');
+  const fileIdx = args.indexOf('--file');
+  const targetFile = fileIdx >= 0 && args[fileIdx + 1] ? path.resolve(args[fileIdx + 1]) : DEFAULT_SEED_FILE;
+  const result = seedDatabaseFromFile(targetFile, { force });
+  console.log('[seed]', result);
 }

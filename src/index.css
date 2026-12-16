@@ -152,6 +152,23 @@
 .spreadsheet-table tbody tr:hover {
   background-color: rgba(31, 122, 76, 0.08);
 }
+.spreadsheet-table tbody tr.selected-row,
+.spreadsheet-table tbody tr.selected-row:hover {
+  background-color: #f3e8ff !important;
+}
+.spreadsheet-table tbody tr.selected-row > td.sticky-bill-cell {
+  background-color: #f3e8ff !important;
+}
+.dark .spreadsheet-table tbody tr.selected-row,
+.dark .spreadsheet-table tbody tr.selected-row:hover,
+.dark.lite-dark .spreadsheet-table tbody tr.selected-row,
+.dark.lite-dark .spreadsheet-table tbody tr.selected-row:hover {
+  background-color: rgba(147, 51, 234, 0.24) !important;
+}
+.dark .spreadsheet-table tbody tr.selected-row > td.sticky-bill-cell,
+.dark.lite-dark .spreadsheet-table tbody tr.selected-row > td.sticky-bill-cell {
+  background-color: #3b235a !important;
+}
 
 .safe-pb {
   padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);

@@ -39,7 +39,7 @@ export class ApiError extends Error {
   }
 }
 
-function isCloudSignedIn(): boolean {
+export function isCloudSignedIn(): boolean {
   const fb = getFirebaseClients();
   return Boolean(fb && fb.auth.currentUser);
 }
@@ -176,7 +176,7 @@ export async function saveClientWorkspace(
   expectedUpdatedAt: string | null,
   updatedBy: string,
   forceOverwrite = false
-): Promise<{ ok: boolean; updatedAt: string; updatedBy: string; queuedOffline?: boolean }> {
+): Promise<{ ok: boolean; updatedAt: string; updatedBy: string; queuedOffline?: boolean; cloudSynced?: boolean; cloudSyncError?: string }> {
   const cacheKey = `client:${clientId}`;
   try {
     const res = await requestJson<{ ok: boolean; updatedAt: string; updatedBy: string }>(`/clients/${clientId}`, {
@@ -184,7 +184,17 @@ export async function saveClientWorkspace(
       body: JSON.stringify({ state, expectedUpdatedAt, updatedBy, forceOverwrite }),
     });
     await idbSet(cacheKey, { clientId, updatedAt: res.updatedAt, updatedBy: res.updatedBy, state });
-    return res;
+    let cloudSynced = false;
+    let cloudSyncError: string | undefined;
+    if (isCloudSignedIn()) {
+      try {
+        await firestoreSaveClientWorkspace(clientId, state, null, updatedBy, true);
+        cloudSynced = true;
+      } catch (fbErr: any) {
+        cloudSyncError = fbErr?.message || 'Cloud mirror failed';
+      }
+    }
+    return { ...res, cloudSynced, cloudSyncError };
   } catch (err) {
     if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
       if (isCloudSignedIn()) {
@@ -297,7 +307,16 @@ export async function saveAdminMonth(
     auditEntries?: BillAuditEntry[];
     snapshotReason?: string;
   }
-): Promise<{ ok: boolean; month: string; billCount: number; updatedAt: string; archiveVersion: string; queuedOffline?: boolean }> {
+): Promise<{
+  ok: boolean;
+  month: string;
+  billCount: number;
+  updatedAt: string;
+  archiveVersion: string;
+  queuedOffline?: boolean;
+  cloudSynced?: boolean;
+  cloudSyncError?: string;
+}> {
   const cacheKey = `admin:month:${month}`;
   try {
     const res = await requestJson<{
@@ -320,7 +339,17 @@ export async function saveAdminMonth(
       deletedBillNames: payload.deletedBillNames,
       updatedAt: res.updatedAt,
     });
-    return res;
+    let cloudSynced = false;
+    let cloudSyncError: string | undefined;
+    if (isCloudSignedIn()) {
+      try {
+        await firestoreSaveAdminMonth(month, { ...payload, expectedUpdatedAt: null, forceOverwrite: true });
+        cloudSynced = true;
+      } catch (fbErr: any) {
+        cloudSyncError = fbErr?.message || 'Cloud mirror failed';
+      }
+    }
+    return { ...res, cloudSynced, cloudSyncError };
   } catch (err) {
     if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
       if (isCloudSignedIn()) {
@@ -401,10 +430,15 @@ export async function saveSpendingOverride(id: string, category: string, kind?: 
 
 export async function addSpendingCategory(category: string) {
   try {
-    return await requestJson<{ ok: boolean; categories: string[] }>('/admin/spending/categories', {
+    const res = await requestJson<{ ok: boolean; categories: string[] }>('/admin/spending/categories', {
       method: 'POST',
       body: JSON.stringify({ category }),
     });
+    if (isCloudSignedIn()) {
+      const meta = await firestoreFetchSpendingMeta('2026-12').catch(() => ({ overrides: {} }));
+      await firestoreSaveSpendingCategories(res.categories, meta.overrides || {}).catch(() => {});
+    }
+    return res;
   } catch (err) {
     if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED' && isCloudSignedIn()) {
       const meta = await firestoreFetchSpendingMeta('2026-12');
@@ -418,13 +452,17 @@ export async function addSpendingCategory(category: string) {
 
 export async function saveSpendingPlan(month: string, items: SpendingPlanItem[]) {
   try {
-    return await requestJson<{ ok: boolean; spendingPlan: { month: string; items: SpendingPlanItem[]; updatedAt: string } }>(
+    const res = await requestJson<{ ok: boolean; spendingPlan: { month: string; items: SpendingPlanItem[]; updatedAt: string } }>(
       `/admin/spending/plan/${month}`,
       {
         method: 'PUT',
         body: JSON.stringify({ items }),
       }
     );
+    if (isCloudSignedIn()) {
+      await firestoreSaveSpendingPlan(month, items).catch(() => {});
+    }
+    return res;
   } catch (err) {
     if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED' && isCloudSignedIn()) {
       return firestoreSaveSpendingPlan(month, items);
@@ -560,6 +598,41 @@ export async function importAdminTransfer(transfer: any, actor: string) {
       body: JSON.stringify({ transfer, actor }),
     }
   );
+}
+
+export interface SqliteTableColumn {
+  name: string;
+  type: string;
+  notNull: boolean;
+  primaryKey: boolean;
+}
+
+export interface SqliteTableInfo {
+  name: string;
+  type: string;
+  rowCount: number;
+  columns: SqliteTableColumn[];
+  createSql: string;
+}
+
+export interface SqliteQueryResult {
+  columns: string[];
+  rows: Record<string, unknown>[];
+  rowCount: number;
+  truncated: boolean;
+  maxRows: number;
+  elapsedMs: number;
+}
+
+export async function fetchSqliteTables() {
+  return requestJson<{ tables: SqliteTableInfo[] }>('/sqlite/tables');
+}
+
+export async function runSqliteQuery(sql: string, maxRows = 250) {
+  return requestJson<SqliteQueryResult>('/sqlite/query', {
+    method: 'POST',
+    body: JSON.stringify({ sql, maxRows }),
+  });
 }
 
 export async function flushOfflineQueue(): Promise<{ flushed: number; remaining: number }> {

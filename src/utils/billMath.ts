@@ -461,3 +461,68 @@ export function buildIndexedBalanceSeries(
 
   return series.sort((a, b) => b.latestBalance - a.latestBalance);
 }
+
+/**
+ * Sort bills chronologically by due date ascending (empty due dates last, tie-broken by name).
+ */
+export function sortBillsByDueDate(bills: BillRecord[]): BillRecord[] {
+  return [...bills].sort((a, b) => {
+    const da = a.due && /^\d{4}-\d{2}-\d{2}$/.test(a.due) ? a.due : '9999-99-99';
+    const db = b.due && /^\d{4}-\d{2}-\d{2}$/.test(b.due) ? b.due : '9999-99-99';
+    if (da !== db) return da.localeCompare(db);
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/**
+ * Apply an inline bill edit and recalculate dependent fields:
+ * - Recalculates currentBalance = max(0, prevBal - paidAmount + interest) when paidAmount or previousBalance changes
+ * - Auto-tracks status from paidDate when statusTracksPaidDate is enabled
+ * - Auto-updates notes ('Good Payment' vs 'Pay More') once Paid $, Trans #, and Paid Dt are all entered
+ */
+export function applyBillFieldPatch(bill: BillRecord, patch: Partial<BillRecord>): BillRecord {
+  const next: BillRecord = {
+    ...bill,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (patch.paidDate !== undefined && bill.statusTracksPaidDate && !patch.status) {
+    next.status = patch.paidDate ? 'Paid' : 'Unpaid';
+  }
+
+  const metrics = calculateBillRowMetrics(next, 'previous');
+
+  if (
+    patch.currentBalance === undefined &&
+    (patch.paidAmount !== undefined || patch.previousBalance !== undefined)
+  ) {
+    const prevBal = Math.max(0, toNum(next.previousBalance));
+    const paidAmt = Math.max(0, toNum(next.paidAmount));
+    if (paidAmt > 0) {
+      next.currentBalance = Math.max(0, round2(prevBal - paidAmt + metrics.effectiveInterest));
+    } else if (
+      patch.paidAmount !== undefined ||
+      toNum(bill.currentBalance) === Math.max(0, toNum(bill.previousBalance))
+    ) {
+      next.currentBalance = round2(prevBal);
+    }
+  }
+
+  const paymentFieldChanged =
+    patch.paidAmount !== undefined ||
+    patch.transactionNumber !== undefined ||
+    patch.paidDate !== undefined;
+
+  if (paymentFieldChanged && patch.notes === undefined) {
+    const paidAmt = toNum(next.paidAmount);
+    const hasTrans = Boolean(String(next.transactionNumber || '').trim());
+    const hasPaidDate = Boolean(String(next.paidDate || '').trim());
+    if (paidAmt > 0 && hasTrans && hasPaidDate) {
+      const threshold = round2(metrics.effectiveInterest * 1.1);
+      next.notes = paidAmt >= threshold ? 'Good Payment' : 'Pay More';
+    }
+  }
+
+  return next;
+}

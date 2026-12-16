@@ -4,7 +4,7 @@ import { AppProvider, useApp } from './context/AppContext.tsx';
 import { TopHeader } from './components/layout/TopHeader.tsx';
 import { PinGateModal } from './components/layout/PinGateModal.tsx';
 import { ConflictModal } from './components/layout/ConflictModal.tsx';
-import { DataStoreModal } from './components/layout/DataStoreModal.tsx';
+import { DataStoreModal, type DataStoreTab } from './components/layout/DataStoreModal.tsx';
 import { CloudAuthPanel } from './components/layout/CloudAuthPanel.tsx';
 import { ProcessGuideModal } from './components/layout/ProcessGuideModal.tsx';
 import { ClientTasksView } from './components/tasks/ClientTasksView.tsx';
@@ -29,6 +29,7 @@ const DashboardShell: React.FC = () => {
   const { activeClient, clientState, loading, effectiveViewport, toasts, dismissToast } = useApp();
 
   const [dataStoreOpen, setDataStoreOpen] = useState(false);
+  const [dataStoreTab, setDataStoreTab] = useState<DataStoreTab>('status');
   const [processGuideOpen, setProcessGuideOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [momMedsOpen, setMomMedsOpen] = useState(false);
@@ -54,7 +55,14 @@ const DashboardShell: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#f6f4ef] text-[#1a1917] transition-colors duration-200 pb-20 sm:pb-8 dark:bg-slate-950 dark:text-slate-100">
       <TopHeader
-        onOpenDataStore={() => setDataStoreOpen(true)}
+        onOpenDataStore={() => {
+          setDataStoreTab('status');
+          setDataStoreOpen(true);
+        }}
+        onOpenCloudSync={() => {
+          setDataStoreTab('cloud');
+          setDataStoreOpen(true);
+        }}
         onOpenProcessGuide={() => setProcessGuideOpen(true)}
         onOpenNotifications={() => setNotificationsOpen(true)}
         onOpenMomMeds={() => setMomMedsOpen(true)}
@@ -80,7 +88,13 @@ const DashboardShell: React.FC = () => {
         ) : (
           <>
             {activeClient === 'admin' && (effectiveViewport !== 'iphone' || mobileSection === 'bills') && (
-              <MonthlyBillsView onOpenTool={(t) => setActiveAdminTool(t)} />
+              <MonthlyBillsView
+                onOpenTool={(t) => setActiveAdminTool(t)}
+                onOpenSqliteQuery={() => {
+                  setDataStoreTab('sqlite');
+                  setDataStoreOpen(true);
+                }}
+              />
             )}
 
             {(activeClient !== 'admin' || effectiveViewport !== 'iphone' || mobileSection === 'tasks') && (
@@ -182,7 +196,7 @@ const DashboardShell: React.FC = () => {
       {/* Global & Admin Modals */}
       <PinGateModal />
       <ConflictModal />
-      <DataStoreModal open={dataStoreOpen} onClose={() => setDataStoreOpen(false)} />
+      <DataStoreModal open={dataStoreOpen} onClose={() => setDataStoreOpen(false)} initialTab={dataStoreTab} />
       <ProcessGuideModal open={processGuideOpen} onClose={() => setProcessGuideOpen(false)} />
       <NotificationsCenterModal
         open={notificationsOpen}
