@@ -650,3 +650,330 @@ export function buildPaymentAnalysis(bill: BillRecord): PaymentAnalysis {
     narrative: parts.join(' '),
   };
 }
+
+/**
+ * Adds a whole-month offset to a YYYY-MM string without timezone drift.
+ */
+export function addMonthsYM(ym: string, offset: number): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim());
+  if (!match) return ym;
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1 + Math.trunc(offset);
+  const nextYear = year + Math.floor(monthIdx / 12);
+  const nextMonth = (((monthIdx % 12) + 12) % 12) + 1;
+  return `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}`;
+}
+
+export interface PayoffPathPoint {
+  month: string;
+  monthOffset: number;
+  balance: number;
+  monthlyInterest: number;
+  principalPaid: number;
+  apr: number;
+}
+
+export type PayoffPathReason =
+  | 'ok'
+  | 'zero-balance'
+  | 'no-payment'
+  | 'interest-exceeds-payment'
+  | 'exceeds-24-months';
+
+export interface PayoffPathResult {
+  applicable: boolean;
+  reason: PayoffPathReason;
+  startMonth: string;
+  startBalance: number;
+  apr: number;
+  monthlyPayment: number;
+  payoffMonths: number | null;
+  payoffMonth: string | null;
+  required24MonthPayment: number;
+  points: PayoffPathPoint[];
+}
+
+/**
+ * Projects a bill's month-by-month amortization path to $0 balance over a <= 24 month window.
+ * Marks `applicable: false` when balance is $0, payment does not cover interest, or payoff exceeds 24 months.
+ */
+export function buildPayoffPathSeries(
+  bill: Pick<BillRecord, 'currentBalance' | 'apr' | 'amount' | 'paidAmount' | 'proposedAmount'>,
+  startMonth: string,
+  maxMonths: number = 24
+): PayoffPathResult {
+  const startBalance = round2(Math.max(0, toNum(bill.currentBalance)));
+  const apr = Math.max(0, toNum(bill.apr));
+  const monthlyRate = apr / 100 / 12;
+  const proposed = round2(Math.max(0, toNum(bill.proposedAmount)));
+  const paid = round2(Math.max(0, toNum(bill.paidAmount)));
+  const due = round2(Math.max(0, toNum(bill.amount)));
+  const monthlyPayment = proposed > 0 ? proposed : paid > 0 ? paid : due;
+
+  const required24MonthPayment =
+    startBalance <= 0
+      ? 0
+      : monthlyRate === 0
+      ? round2(startBalance / maxMonths)
+      : round2((startBalance * monthlyRate) / (1 - Math.pow(1 + monthlyRate, -maxMonths)));
+
+  const baseResult: PayoffPathResult = {
+    applicable: false,
+    reason: 'zero-balance',
+    startMonth,
+    startBalance,
+    apr,
+    monthlyPayment,
+    payoffMonths: null,
+    payoffMonth: null,
+    required24MonthPayment,
+    points: [],
+  };
+
+  if (startBalance <= 0) return baseResult;
+  if (monthlyPayment <= 0) return { ...baseResult, reason: 'no-payment' };
+
+  const firstInterest = round2(startBalance * monthlyRate);
+  if (monthlyPayment <= firstInterest) {
+    return { ...baseResult, reason: 'interest-exceeds-payment' };
+  }
+
+  const points: PayoffPathPoint[] = [
+    {
+      month: startMonth,
+      monthOffset: 0,
+      balance: startBalance,
+      monthlyInterest: firstInterest,
+      principalPaid: 0,
+      apr,
+    },
+  ];
+
+  let bal = startBalance;
+  for (let m = 1; m <= maxMonths; m++) {
+    const interest = round2(bal * monthlyRate);
+    if (bal + interest <= monthlyPayment) {
+      const principalPaid = round2(bal);
+      bal = 0;
+      const month = addMonthsYM(startMonth, m);
+      points.push({
+        month,
+        monthOffset: m,
+        balance: 0,
+        monthlyInterest: interest,
+        principalPaid,
+        apr,
+      });
+      return {
+        applicable: true,
+        reason: 'ok',
+        startMonth,
+        startBalance,
+        apr,
+        monthlyPayment,
+        payoffMonths: m,
+        payoffMonth: month,
+        required24MonthPayment,
+        points,
+      };
+    }
+
+    const principalPaid = round2(monthlyPayment - interest);
+    bal = round2(Math.max(0, bal - principalPaid));
+    points.push({
+      month: addMonthsYM(startMonth, m),
+      monthOffset: m,
+      balance: bal,
+      monthlyInterest: interest,
+      principalPaid,
+      apr,
+    });
+  }
+
+  return {
+    ...baseResult,
+    reason: 'exceeds-24-months',
+    points: [],
+  };
+}
+
+export interface PortfolioAnalyticsSeries {
+  weightedAprByMonth: { month: string; weightedApr: number | null }[];
+  portfolioIndexByMonth: { month: string; totalBalance: number; index: number | null; weightedApr: number | null }[];
+  baselineTotalBalance: number;
+  latestWeightedApr: number | null;
+  eligiblePayoffBillsCount: number;
+  shortTermPayoffCount: number;
+  portfolioZeroPath: {
+    applicable: boolean;
+    payoffMonths: number | null;
+    payoffMonth: string | null;
+    points: { month: string; balance: number; index: number; weightedApr: number | null }[];
+  };
+}
+
+/**
+ * Computes balance-weighted interest rate (APR %) history and a <= 24 month portfolio path to zero
+ * for active bills matching the exclusion toggles.
+ */
+export function buildPortfolioAnalyticsSeries(
+  monthlyBudgets: Record<string, MonthlyBudget>,
+  monthsAsc: string[],
+  options: { excludeThirdFederal?: boolean; excludeYorktownTaxes?: boolean } = {
+    excludeThirdFederal: true,
+    excludeYorktownTaxes: true,
+  },
+  anchorMonth?: string
+): PortfolioAnalyticsSeries {
+  const isIncluded = (bill: BillRecord) => {
+    const nameLower = bill.name.trim().toLowerCase();
+    if (options.excludeThirdFederal && nameLower.includes('third federal')) return false;
+    if (options.excludeYorktownTaxes && (nameLower.includes('yorktown') || bill.type === 'Taxes')) return false;
+    return true;
+  };
+
+  let baselineTotalBalance = 0;
+  const portfolioIndexByMonth: PortfolioAnalyticsSeries['portfolioIndexByMonth'] = [];
+  const weightedAprByMonth: PortfolioAnalyticsSeries['weightedAprByMonth'] = [];
+
+  for (const ym of monthsAsc) {
+    const mb = monthlyBudgets[ym];
+    const activeBills = (mb?.bills || []).filter(isIncluded);
+    let totalBal = 0;
+    let aprWeightedNumerator = 0;
+    let aprWeightedDenominator = 0;
+    let simpleAprSum = 0;
+    let simpleAprCount = 0;
+
+    for (const bill of activeBills) {
+      const bal = Math.max(0, toNum(bill.currentBalance));
+      const apr = Math.max(0, toNum(bill.apr));
+      totalBal += bal;
+      if (apr > 0) {
+        simpleAprSum += apr;
+        simpleAprCount++;
+        if (bal > 0) {
+          aprWeightedNumerator += bal * apr;
+          aprWeightedDenominator += bal;
+        }
+      }
+    }
+
+    totalBal = round2(totalBal);
+    if (baselineTotalBalance === 0 && totalBal > 0) {
+      baselineTotalBalance = totalBal;
+    }
+
+    const weightedApr =
+      aprWeightedDenominator > 0
+        ? round2(aprWeightedNumerator / aprWeightedDenominator)
+        : simpleAprCount > 0
+        ? round2(simpleAprSum / simpleAprCount)
+        : null;
+
+    const index = baselineTotalBalance > 0 ? round2((totalBal / baselineTotalBalance) * 100) : null;
+    weightedAprByMonth.push({ month: ym, weightedApr });
+    portfolioIndexByMonth.push({ month: ym, totalBalance: totalBal, index, weightedApr });
+  }
+
+  const startYM =
+    anchorMonth && monthlyBudgets[anchorMonth]
+      ? anchorMonth
+      : monthsAsc[monthsAsc.length - 1] || '';
+  const anchorBills = (monthlyBudgets[startYM]?.bills || []).filter(
+    (b) => isIncluded(b) && toNum(b.currentBalance) > 0
+  );
+
+  let shortTermPayoffCount = 0;
+  const simAccounts = anchorBills.map((bill) => {
+    const path = buildPayoffPathSeries(bill, startYM, 24);
+    if (path.applicable) shortTermPayoffCount++;
+    const proposed = round2(Math.max(0, toNum(bill.proposedAmount)));
+    const paid = round2(Math.max(0, toNum(bill.paidAmount)));
+    const due = round2(Math.max(0, toNum(bill.amount)));
+    return {
+      balance: round2(Math.max(0, toNum(bill.currentBalance))),
+      apr: Math.max(0, toNum(bill.apr)),
+      payment: proposed > 0 ? proposed : paid > 0 ? paid : due,
+    };
+  });
+
+  // Check if combined filtered balances can reach $0 within 24 months under current payments
+  const anchorTotal = round2(simAccounts.reduce((s, a) => s + a.balance, 0));
+  const normBase = baselineTotalBalance > 0 ? baselineTotalBalance : anchorTotal || 1;
+  const simPoints: { month: string; balance: number; index: number; weightedApr: number | null }[] = [];
+  let applicable = false;
+  let payoffMonths: number | null = null;
+  let payoffMonth: string | null = null;
+
+  if (anchorTotal > 0 && startYM) {
+    const calcWeightedApr = () => {
+      let num = 0;
+      let den = 0;
+      for (const a of simAccounts) {
+        if (a.balance > 0 && a.apr > 0) {
+          num += a.balance * a.apr;
+          den += a.balance;
+        }
+      }
+      return den > 0 ? round2(num / den) : 0;
+    };
+
+    simPoints.push({
+      month: startYM,
+      balance: anchorTotal,
+      index: round2((anchorTotal / normBase) * 100),
+      weightedApr: calcWeightedApr(),
+    });
+
+    for (let m = 1; m <= 24; m++) {
+      let monthTotal = 0;
+      for (const acc of simAccounts) {
+        if (acc.balance <= 0) continue;
+        const r = acc.apr / 100 / 12;
+        const interest = round2(acc.balance * r);
+        const pay = acc.payment > 0 ? acc.payment : 0;
+        if (pay <= 0) {
+          acc.balance = round2(acc.balance + interest);
+        } else if (acc.balance + interest <= pay) {
+          acc.balance = 0;
+        } else {
+          acc.balance = round2(Math.max(0, acc.balance + interest - pay));
+        }
+        monthTotal += acc.balance;
+      }
+      monthTotal = round2(monthTotal);
+      const month = addMonthsYM(startYM, m);
+      simPoints.push({
+        month,
+        balance: monthTotal,
+        index: round2((monthTotal / normBase) * 100),
+        weightedApr: calcWeightedApr(),
+      });
+      if (monthTotal <= 0.01) {
+        applicable = true;
+        payoffMonths = m;
+        payoffMonth = month;
+        break;
+      }
+    }
+  }
+
+  const latestWeightedApr =
+    [...weightedAprByMonth].reverse().find((w) => w.weightedApr !== null)?.weightedApr ?? null;
+
+  return {
+    weightedAprByMonth,
+    portfolioIndexByMonth,
+    baselineTotalBalance,
+    latestWeightedApr,
+    eligiblePayoffBillsCount: anchorBills.length,
+    shortTermPayoffCount,
+    portfolioZeroPath: {
+      applicable,
+      payoffMonths,
+      payoffMonth,
+      points: applicable ? simPoints : [],
+    },
+  };
+}

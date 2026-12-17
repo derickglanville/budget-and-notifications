@@ -8,42 +8,85 @@ import {
   CreditCard,
   Sliders,
   TrendingDown,
-  TrendingUp,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { fetchAdminArchives, fetchAllAdminMonths } from '../../services/api.ts';
 import type { BillRecord, BillSnapshot, MonthlyBudget } from '../../types/index.ts';
 import {
   buildIndexedBalanceSeries,
+  buildPayoffPathSeries,
+  buildPortfolioAnalyticsSeries,
   calculateBillRowMetrics,
   getBillIdentityKey,
 } from '../../utils/billMath.ts';
-import { formatDateNY, formatDateTimeNY, formatMonthLabel } from '../../utils/dates.ts';
+import { formatDateNY, formatDateTimeNY, formatMonthLabel, getTodayNY } from '../../utils/dates.ts';
 import { formatPercent, formatUSD, round2, toNum } from '../../utils/money.ts';
 import { Modal } from '../layout/Modal.tsx';
 
+const VIVID_SERIES_COLORS = [
+  '#10b981', // Emerald
+  '#38bdf8', // Sky
+  '#f59e0b', // Amber
+  '#f43f5e', // Rose
+  '#a78bfa', // Violet
+  '#2dd4bf', // Teal
+  '#fb923c', // Orange
+  '#ec4899', // Pink
+];
+
+/**
+ * Formats an array of {x, y} coordinates into a smooth SVG cubic-bezier path
+ * or crisp straight polyline when only 2 points exist.
+ */
+function buildSmoothSvgPath(pts: { x: number; y: number }[]): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  if (pts.length === 2) {
+    return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+  }
+
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
 /**
  * Individual Bill Balance History Modal (Section 5)
- * Defaults to 1 year, with 6-month / 1-year / All navigation and Prev/Next bill controls.
+ * Displays vivid saved balance history, APR (%) trend line, and <= 24-month Path to $0 when applicable.
  */
 export const IndividualBillHistoryModal: React.FC<{
   open: boolean;
   onClose: () => void;
   bills: BillRecord[];
   initialBill: BillRecord | null;
-}> = ({ open, onClose, bills, initialBill }) => {
+  currentMonth?: string;
+}> = ({ open, onClose, bills, initialBill, currentMonth }) => {
   const [allMonths, setAllMonths] = useState<Record<string, MonthlyBudget>>({});
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [rangeMode, setRangeMode] = useState<'6m' | '1y' | 'all'>('1y');
+  const [hoverMonth, setHoverMonth] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setHoverMonth(null);
     fetchAllAdminMonths().then(setAllMonths).catch(() => {});
   }, [open]);
 
   useEffect(() => {
     if (initialBill && bills.length > 0) {
-      const idx = bills.findIndex((b) => b.id === initialBill.id || getBillIdentityKey(b) === getBillIdentityKey(initialBill));
+      const idx = bills.findIndex(
+        (b) => b.id === initialBill.id || getBillIdentityKey(b) === getBillIdentityKey(initialBill)
+      );
       if (idx >= 0) setSelectedIdx(idx);
     }
   }, [initialBill, bills]);
@@ -59,6 +102,7 @@ export const IndividualBillHistoryModal: React.FC<{
       currentBalance: number;
       amount: number;
       paidAmount: number;
+      apr: number;
       status: string;
       paidDate: string;
       diff: number;
@@ -70,34 +114,148 @@ export const IndividualBillHistoryModal: React.FC<{
         (b) => getBillIdentityKey(b) === key || b.name.trim().toLowerCase() === activeBill.name.trim().toLowerCase()
       );
       if (match) {
+        const useLive = currentMonth === ym && activeBill;
+        const curBal = toNum(useLive ? activeBill.currentBalance : match.currentBalance);
+        const prevBal = toNum(useLive ? activeBill.previousBalance : match.previousBalance);
         entries.push({
           month: ym,
-          previousBalance: toNum(match.previousBalance),
-          currentBalance: toNum(match.currentBalance),
-          amount: toNum(match.amount),
-          paidAmount: toNum(match.paidAmount),
-          status: match.status,
-          paidDate: match.paidDate || '',
-          diff: round2(toNum(match.currentBalance) - toNum(match.previousBalance)),
+          previousBalance: prevBal,
+          currentBalance: curBal,
+          amount: toNum(useLive ? activeBill.amount : match.amount),
+          paidAmount: toNum(useLive ? activeBill.paidAmount : match.paidAmount),
+          apr: toNum(useLive ? activeBill.apr : match.apr),
+          status: useLive ? activeBill.status : match.status,
+          paidDate: (useLive ? activeBill.paidDate : match.paidDate) || '',
+          diff: round2(curBal - prevBal),
         });
       }
     }
 
-    const sliced =
-      rangeMode === '6m' ? entries.slice(-6) : rangeMode === '1y' ? entries.slice(-12) : entries;
-    return sliced;
-  }, [activeBill, allMonths, rangeMode]);
+    return rangeMode === '6m' ? entries.slice(-6) : rangeMode === '1y' ? entries.slice(-12) : entries;
+  }, [activeBill, allMonths, currentMonth, rangeMode]);
 
   const descRows = useMemo(() => [...historyRows].reverse(), [historyRows]);
 
-  const maxBal = Math.max(1, ...historyRows.map((r) => r.currentBalance));
+  const anchorMonth = useMemo(() => {
+    if (currentMonth) return currentMonth;
+    if (historyRows.length > 0) return historyRows[historyRows.length - 1].month;
+    return getTodayNY().slice(0, 7);
+  }, [currentMonth, historyRows]);
+
+  const payoffPath = useMemo(() => {
+    if (!activeBill) return null;
+    return buildPayoffPathSeries(activeBill, anchorMonth, 24);
+  }, [activeBill, anchorMonth]);
+
+  const rowMetrics = useMemo(
+    () => (activeBill ? calculateBillRowMetrics(activeBill, 'current') : null),
+    [activeBill]
+  );
+
+  // Unified chronological timeline combining saved window & applicable <= 2-year Path to Zero
+  const chartData = useMemo(() => {
+    const monthSet = new Set<string>(historyRows.map((r) => r.month));
+    if (payoffPath?.applicable) {
+      for (const pt of payoffPath.points) monthSet.add(pt.month);
+    }
+    const timeline = Array.from(monthSet).sort();
+    const histMap = new Map(historyRows.map((r) => [r.month, r]));
+    const payMap = new Map((payoffPath?.applicable ? payoffPath.points : []).map((p) => [p.month, p]));
+
+    const allBalances = [
+      ...historyRows.map((r) => r.currentBalance),
+      ...(payoffPath?.applicable ? payoffPath.points.map((p) => p.balance) : []),
+    ];
+    const maxBalRaw = Math.max(100, ...allBalances);
+    const maxBal = Math.ceil((maxBalRaw * 1.1) / 50) * 50;
+
+    const allAprs = [
+      ...historyRows.map((r) => r.apr),
+      payoffPath?.apr || 0,
+      toNum(activeBill?.apr),
+    ].filter((v) => v > 0);
+    const hasApr = allAprs.length > 0;
+    const maxAprRaw = hasApr ? Math.max(...allAprs) : 0;
+    const maxApr = hasApr ? Math.max(10, Math.ceil((maxAprRaw + 4) / 5) * 5) : 35;
+
+    return { timeline, histMap, payMap, maxBal, hasApr, maxApr };
+  }, [activeBill?.apr, historyRows, payoffPath]);
+
+  const inspectedMonth = hoverMonth || (historyRows.length > 0 ? historyRows[historyRows.length - 1].month : null);
+  const inspectedHist = inspectedMonth ? chartData.histMap.get(inspectedMonth) : undefined;
+  const inspectedPayoff = inspectedMonth ? chartData.payMap.get(inspectedMonth) : undefined;
+
+  const minHistBal = historyRows.length > 0 ? Math.min(...historyRows.map((r) => r.currentBalance)) : 0;
+  const maxHistBal = historyRows.length > 0 ? Math.max(...historyRows.map((r) => r.currentBalance)) : 0;
+  const windowDelta =
+    historyRows.length >= 2
+      ? round2(historyRows[historyRows.length - 1].currentBalance - historyRows[0].currentBalance)
+      : 0;
+
+  // Chart coordinates
+  const W = 760;
+  const H = 250;
+  const PAD_L = 64;
+  const PAD_R = chartData.hasApr ? 54 : 24;
+  const PAD_T = 20;
+  const PAD_B = 34;
+  const PLOT_W = W - PAD_L - PAD_R;
+  const PLOT_H = H - PAD_T - PAD_B;
+
+  const xForIdx = (idx: number, total: number) =>
+    PAD_L + (idx / Math.max(1, total - 1)) * PLOT_W;
+  const yForBal = (val: number) =>
+    PAD_T + PLOT_H - (Math.max(0, val) / Math.max(1, chartData.maxBal)) * PLOT_H;
+  const yForApr = (apr: number) =>
+    PAD_T + PLOT_H - (Math.max(0, apr) / Math.max(1, chartData.maxApr)) * PLOT_H;
+
+  const histPoints = chartData.timeline
+    .map((m, idx) => {
+      const r = chartData.histMap.get(m);
+      if (!r) return null;
+      return { month: m, x: xForIdx(idx, chartData.timeline.length), y: yForBal(r.currentBalance), row: r };
+    })
+    .filter((v): v is NonNullable<typeof v> => v !== null);
+
+  const payoffCurvePoints = chartData.timeline
+    .map((m, idx) => {
+      const p = chartData.payMap.get(m);
+      if (!p) return null;
+      return { month: m, x: xForIdx(idx, chartData.timeline.length), y: yForBal(p.balance), point: p };
+    })
+    .filter((v): v is NonNullable<typeof v> => v !== null);
+
+  const aprPoints = chartData.hasApr
+    ? chartData.timeline
+        .map((m, idx) => {
+          const h = chartData.histMap.get(m);
+          const p = chartData.payMap.get(m);
+          const apr = h && h.apr > 0 ? h.apr : p ? p.apr : 0;
+          if (apr <= 0) return null;
+          return { month: m, x: xForIdx(idx, chartData.timeline.length), y: yForApr(apr), apr };
+        })
+        .filter((v): v is NonNullable<typeof v> => v !== null)
+    : [];
+
+  const histPathD = buildSmoothSvgPath(histPoints);
+  const histAreaD =
+    histPoints.length >= 2
+      ? `${histPathD} L ${histPoints[histPoints.length - 1].x.toFixed(1)} ${(PAD_T + PLOT_H).toFixed(1)} L ${histPoints[0].x.toFixed(1)} ${(PAD_T + PLOT_H).toFixed(1)} Z`
+      : '';
+  const payoffPathD = buildSmoothSvgPath(payoffCurvePoints);
+  const payoffAreaD =
+    payoffCurvePoints.length >= 2
+      ? `${payoffPathD} L ${payoffCurvePoints[payoffCurvePoints.length - 1].x.toFixed(1)} ${(PAD_T + PLOT_H).toFixed(1)} L ${payoffCurvePoints[0].x.toFixed(1)} ${(PAD_T + PLOT_H).toFixed(1)} Z`
+      : '';
+  const aprPathD = buildSmoothSvgPath(aprPoints);
+  const anchorIdx = chartData.timeline.indexOf(anchorMonth);
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={activeBill ? `Bill Balance History: ${activeBill.name}` : 'Bill Balance History'}
-      subtitle="Descending date table & balance trend from saved Admin months"
+      subtitle="Saved balance history, interest rate (APR), and <= 2-year path to $0 projection"
       size="lg"
     >
       {activeBill && (
@@ -107,7 +265,10 @@ export const IndividualBillHistoryModal: React.FC<{
               <button
                 type="button"
                 disabled={selectedIdx <= 0}
-                onClick={() => setSelectedIdx((i) => Math.max(0, i - 1))}
+                onClick={() => {
+                  setHoverMonth(null);
+                  setSelectedIdx((i) => Math.max(0, i - 1));
+                }}
                 className="touch-target inline-flex items-center gap-1 rounded-lg border border-[#dcd8ce] px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
@@ -119,7 +280,10 @@ export const IndividualBillHistoryModal: React.FC<{
               <button
                 type="button"
                 disabled={selectedIdx >= bills.length - 1}
-                onClick={() => setSelectedIdx((i) => Math.min(bills.length - 1, i + 1))}
+                onClick={() => {
+                  setHoverMonth(null);
+                  setSelectedIdx((i) => Math.min(bills.length - 1, i + 1));
+                }}
                 className="touch-target inline-flex items-center gap-1 rounded-lg border border-[#dcd8ce] px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
               >
                 Next Bill
@@ -132,9 +296,12 @@ export const IndividualBillHistoryModal: React.FC<{
                 <button
                   key={r}
                   type="button"
-                  onClick={() => setRangeMode(r)}
-                  className={`rounded-lg px-3 py-1 text-xs font-semibold ${
-                    rangeMode === r ? 'bg-[#1f7a4c] text-white' : 'text-[#5c5953] dark:text-slate-300'
+                  onClick={() => {
+                    setHoverMonth(null);
+                    setRangeMode(r);
+                  }}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                    rangeMode === r ? 'bg-[#1f7a4c] text-white shadow-xs' : 'text-[#5c5953] dark:text-slate-300'
                   }`}
                 >
                   {r === '6m' ? '6 Months' : r === '1y' ? '1 Year' : 'All Saved'}
@@ -143,54 +310,402 @@ export const IndividualBillHistoryModal: React.FC<{
             </div>
           </div>
 
-          {/* SVG Line Chart */}
-          <div className="rounded-xl border border-[#e3dfd4] bg-[#efece4] p-3 dark:border-slate-800 dark:bg-slate-800/40">
-            {historyRows.length < 2 ? (
-              <p className="py-6 text-center text-xs text-[#6b675e]">Not enough historical points in this window to draw trend.</p>
+          {/* Vivid KPI Strip */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                Current Balance
+              </div>
+              <div className="text-base font-bold tabular-nums">{formatUSD(activeBill.currentBalance)}</div>
+              <div className={`text-[10px] font-medium tabular-nums ${windowDelta <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                Window {windowDelta > 0 ? `+${formatUSD(windowDelta)}` : formatUSD(windowDelta)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                Interest Rate (APR)
+              </div>
+              <div className="text-base font-bold tabular-nums">
+                {toNum(activeBill.apr) > 0 ? `${toNum(activeBill.apr).toFixed(2)}%` : '0.00%'}
+              </div>
+              <div className="text-[10px] text-[#6b675e] dark:text-slate-400 tabular-nums">
+                {rowMetrics && rowMetrics.estimatedInterest > 0
+                  ? `Est. ${formatUSD(rowMetrics.estimatedInterest)}/mo interest`
+                  : 'No interest charge'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-500/20 bg-[#efece4] px-3 py-2 dark:border-slate-700 dark:bg-slate-800/60">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[#5c5953] dark:text-slate-400">
+                Window Range
+              </div>
+              <div className="text-xs font-bold tabular-nums">
+                Low {formatUSD(minHistBal)}
+              </div>
+              <div className="text-xs font-bold tabular-nums text-[#5c5953] dark:text-slate-300">
+                High {formatUSD(maxHistBal)}
+              </div>
+            </div>
+
+            <div
+              className={`rounded-xl border px-3 py-2 ${
+                payoffPath?.applicable
+                  ? 'border-cyan-500/30 bg-cyan-500/10'
+                  : 'border-slate-500/20 bg-[#efece4] dark:border-slate-700 dark:bg-slate-800/60'
+              }`}
+            >
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-cyan-700 dark:text-cyan-300">
+                Path to Zero (≤ 2 Yr)
+              </div>
+              {payoffPath?.applicable ? (
+                <>
+                  <div className="text-base font-bold tabular-nums text-cyan-700 dark:text-cyan-300">
+                    {payoffPath.payoffMonths} mo → {payoffPath.payoffMonth ? formatMonthLabel(payoffPath.payoffMonth) : ''}
+                  </div>
+                  <div className="text-[10px] text-[#5c5953] dark:text-slate-300 tabular-nums">
+                    At {formatUSD(payoffPath.monthlyPayment)}/mo
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-xs font-bold">
+                    {payoffPath?.reason === 'zero-balance'
+                      ? 'Already $0 Balance'
+                      : payoffPath?.reason === 'interest-exceeds-payment'
+                      ? 'Payment <= Monthly Int.'
+                      : payoffPath?.reason === 'no-payment'
+                      ? 'No Monthly Payment'
+                      : 'Exceeds 24 Months'}
+                  </div>
+                  <div className="text-[10px] text-[#6b675e] dark:text-slate-400 tabular-nums">
+                    {payoffPath && payoffPath.required24MonthPayment > 0
+                      ? `Needs ${formatUSD(payoffPath.required24MonthPayment)}/mo for 24-mo $0`
+                      : 'No projection required'}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Vivid Dual-Axis SVG Chart */}
+          <div className="rounded-xl border border-[#dcd8ce] bg-gradient-to-b from-[#faf8f4] to-[#f1ede3] p-3.5 shadow-sm dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-950">
+            {chartData.timeline.length < 2 ? (
+              <p className="py-8 text-center text-xs text-[#6b675e]">Not enough historical points in this window to draw trend.</p>
             ) : (
               <div>
-                <svg viewBox="0 0 640 180" className="h-44 w-full" role="img" aria-label={`Balance history chart for ${activeBill.name}`}>
-                  <line x1="40" y1="15" x2="40" y2="150" stroke="currentColor" className="text-slate-300 dark:text-slate-700" />
-                  <line x1="40" y1="150" x2="620" y2="150" stroke="currentColor" className="text-slate-300 dark:text-slate-700" />
-                  <text x="6" y="22" fontSize="10" fill="currentColor" className="text-[#6b675e]">
-                    {formatUSD(maxBal)}
-                  </text>
-                  <text x="6" y="152" fontSize="10" fill="currentColor" className="text-[#6b675e]">
-                    $0
-                  </text>
-                  <polyline
-                    fill="none"
-                    stroke="#0f766e"
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={historyRows
-                      .map((r, i) => {
-                        const x = 45 + (i / Math.max(1, historyRows.length - 1)) * 570;
-                        const y = 148 - (r.currentBalance / maxBal) * 128;
-                        return `${x},${y}`;
-                      })
-                      .join(' ')}
-                  />
-                  {historyRows.map((r, i) => {
-                    const x = 45 + (i / Math.max(1, historyRows.length - 1)) * 570;
-                    const y = 148 - (r.currentBalance / maxBal) * 128;
+                {/* Legend & Active Point Inspector */}
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" />
+                      Saved Balance ($)
+                    </span>
+                    {payoffPath?.applicable && (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-cyan-700 dark:text-cyan-300">
+                        <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-cyan-400" />
+                        Path to $0 ({payoffPath.payoffMonths} mo)
+                      </span>
+                    )}
+                    {chartData.hasApr && (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
+                        <span className="h-2.5 w-2.5 rotate-45 rounded-[2px] bg-amber-400 shadow-[0_0_8px_#f59e0b]" />
+                        Interest Rate (APR %)
+                      </span>
+                    )}
+                  </div>
+
+                  {inspectedMonth && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#dcd8ce] bg-[#faf8f4]/90 px-2.5 py-1 text-[11px] font-medium tabular-nums dark:border-slate-700 dark:bg-slate-800/80">
+                      <span className="font-bold text-[#1a1917] dark:text-white">{formatMonthLabel(inspectedMonth)}</span>
+                      {inspectedHist && (
+                        <span>
+                          Saved: <strong className="text-emerald-600 dark:text-emerald-400">{formatUSD(inspectedHist.currentBalance)}</strong>
+                        </span>
+                      )}
+                      {inspectedPayoff && (
+                        <span>
+                          Path to $0: <strong className="text-cyan-600 dark:text-cyan-300">{formatUSD(inspectedPayoff.balance)}</strong>
+                        </span>
+                      )}
+                      {(inspectedHist?.apr || inspectedPayoff?.apr) ? (
+                        <span>
+                          APR: <strong className="text-amber-600 dark:text-amber-300">{(inspectedHist?.apr || inspectedPayoff?.apr || 0).toFixed(2)}%</strong>
+                        </span>
+                      ) : null}
+                      {inspectedHist && (
+                        <span className="text-[#6b675e] dark:text-slate-400">Paid {formatUSD(inspectedHist.paidAmount)}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <svg
+                  viewBox={`0 0 ${W} ${H}`}
+                  className="h-56 w-full select-none"
+                  role="img"
+                  aria-label={`Balance, interest rate, and payoff chart for ${activeBill.name}`}
+                  onMouseLeave={() => setHoverMonth(null)}
+                >
+                  <defs>
+                    <linearGradient id="billBalAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" stopOpacity="0.35" />
+                      <stop offset="65%" stopColor="#06b6d4" stopOpacity="0.1" />
+                      <stop offset="100%" stopColor="#06b6d4" stopOpacity="0.01" />
+                    </linearGradient>
+                    <linearGradient id="billPayoffAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.22" />
+                      <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.0" />
+                    </linearGradient>
+                    <filter id="vividLineGlow" x="-10%" y="-20%" width="120%" height="140%">
+                      <feDropShadow dx="0" dy="2" stdDeviation="2.5" floodColor="#10b981" floodOpacity="0.35" />
+                    </filter>
+                  </defs>
+
+                  {/* Horizontal Gridlines & Left/Right Axis Ticks */}
+                  {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+                    const y = PAD_T + PLOT_H * (1 - frac);
+                    const balTick = round2(chartData.maxBal * frac);
+                    const aprTick = round2(chartData.maxApr * frac);
                     return (
-                      <g key={r.month}>
-                        <circle cx={x} cy={y} r="4" fill="#14b8a6">
-                          <title>{`${r.month}: ${formatUSD(r.currentBalance)} (Paid: ${formatUSD(r.paidAmount)})`}</title>
-                        </circle>
-                        {(i === 0 || i === historyRows.length - 1 || i % Math.ceil(historyRows.length / 6) === 0) && (
-                          <text x={x - 16} y="168" fontSize="10" fill="currentColor" className="text-[#6b675e]">
-                            {r.month}
+                      <g key={frac}>
+                        <line
+                          x1={PAD_L}
+                          y1={y}
+                          x2={W - PAD_R}
+                          y2={y}
+                          stroke="currentColor"
+                          strokeDasharray={frac === 0 ? undefined : '3 4'}
+                          className={frac === 0 ? 'text-slate-400/70 dark:text-slate-600' : 'text-slate-300/60 dark:text-slate-700/70'}
+                        />
+                        <text
+                          x={PAD_L - 8}
+                          y={y + 3.5}
+                          textAnchor="end"
+                          fontSize="10"
+                          fontWeight="600"
+                          fill="currentColor"
+                          className="text-[#5c5953] dark:text-slate-400 tabular-nums"
+                        >
+                          {balTick >= 1000 ? `$${(balTick / 1000).toFixed(1)}k` : `$${balTick.toFixed(0)}`}
+                        </text>
+                        {chartData.hasApr && (
+                          <text
+                            x={W - PAD_R + 8}
+                            y={y + 3.5}
+                            textAnchor="start"
+                            fontSize="10"
+                            fontWeight="600"
+                            fill="#f59e0b"
+                            className="tabular-nums"
+                          >
+                            {aprTick.toFixed(0)}%
                           </text>
                         )}
                       </g>
                     );
                   })}
+
+                  {/* Anchor vertical divider when payoff forecast extends forward */}
+                  {payoffPath?.applicable && anchorIdx >= 0 && (
+                    <g>
+                      <line
+                        x1={xForIdx(anchorIdx, chartData.timeline.length)}
+                        y1={PAD_T}
+                        x2={xForIdx(anchorIdx, chartData.timeline.length)}
+                        y2={PAD_T + PLOT_H}
+                        stroke="#22d3ee"
+                        strokeOpacity="0.45"
+                        strokeDasharray="2 3"
+                      />
+                      <text
+                        x={xForIdx(anchorIdx, chartData.timeline.length) + 4}
+                        y={PAD_T + 11}
+                        fontSize="9"
+                        fontWeight="700"
+                        fill="#22d3ee"
+                      >
+                        PAYOFF FORECAST →
+                      </text>
+                    </g>
+                  )}
+
+                  {/* Area fills */}
+                  {histAreaD && <path d={histAreaD} fill="url(#billBalAreaGrad)" />}
+                  {payoffAreaD && <path d={payoffAreaD} fill="url(#billPayoffAreaGrad)" />}
+
+                  {/* Hover crosshair */}
+                  {inspectedMonth && chartData.timeline.includes(inspectedMonth) && (
+                    <line
+                      x1={xForIdx(chartData.timeline.indexOf(inspectedMonth), chartData.timeline.length)}
+                      y1={PAD_T}
+                      x2={xForIdx(chartData.timeline.indexOf(inspectedMonth), chartData.timeline.length)}
+                      y2={PAD_T + PLOT_H}
+                      stroke="#94a3b8"
+                      strokeOpacity="0.6"
+                      strokeWidth="1.2"
+                    />
+                  )}
+
+                  {/* Series 2: Path to Zero Balance (dashed vivid cyan) */}
+                  {payoffPathD && (
+                    <path
+                      d={payoffPathD}
+                      fill="none"
+                      stroke="#22d3ee"
+                      strokeWidth="2.8"
+                      strokeDasharray="7 4"
+                      strokeLinecap="round"
+                    />
+                  )}
+
+                  {/* Series 1: Saved Balance (vivid emerald with glow) */}
+                  {histPathD && (
+                    <path
+                      d={histPathD}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="3.2"
+                      strokeLinecap="round"
+                      filter="url(#vividLineGlow)"
+                    />
+                  )}
+
+                  {/* Series 3: Interest Rate (APR %) line */}
+                  {aprPathD && (
+                    <path
+                      d={aprPathD}
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                    />
+                  )}
+
+                  {/* Data markers */}
+                  {aprPoints.map((pt, i) => {
+                    const isActive = inspectedMonth === pt.month;
+                    if (
+                      !isActive &&
+                      aprPoints.length > 14 &&
+                      i !== 0 &&
+                      i !== aprPoints.length - 1 &&
+                      i % Math.ceil(aprPoints.length / 8) !== 0
+                    ) {
+                      return null;
+                    }
+                    return (
+                      <rect
+                        key={`apr-${pt.month}`}
+                        x={pt.x - (isActive ? 4 : 2.8)}
+                        y={pt.y - (isActive ? 4 : 2.8)}
+                        width={isActive ? 8 : 5.6}
+                        height={isActive ? 8 : 5.6}
+                        rx="1.5"
+                        transform={`rotate(45 ${pt.x} ${pt.y})`}
+                        fill="#fbbf24"
+                        stroke="#0f172a"
+                        strokeWidth="1.2"
+                      />
+                    );
+                  })}
+
+                  {payoffCurvePoints.map((pt, i) => {
+                    const isLast = i === payoffCurvePoints.length - 1;
+                    const isActive = inspectedMonth === pt.month;
+                    if (!isLast && !isActive && i % Math.max(1, Math.ceil(payoffCurvePoints.length / 6)) !== 0) {
+                      return null;
+                    }
+                    return (
+                      <g key={`pay-${pt.month}`}>
+                        {isLast && (
+                          <circle cx={pt.x} cy={pt.y} r="9" fill="#22d3ee" fillOpacity="0.24" />
+                        )}
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={isLast || isActive ? 5 : 3.2}
+                          fill="#22d3ee"
+                          stroke="#0f172a"
+                          strokeWidth="1.4"
+                        />
+                        {isLast && (
+                          <text
+                            x={pt.x - 6}
+                            y={pt.y - 11}
+                            textAnchor="end"
+                            fontSize="9.5"
+                            fontWeight="700"
+                            fill="#22d3ee"
+                          >
+                            $0 ({pt.month})
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {histPoints.map((pt) => {
+                    const isActive = inspectedMonth === pt.month;
+                    const fillColor = pt.row.diff > 0 ? '#f43f5e' : '#10b981';
+                    return (
+                      <g key={`bal-${pt.month}`}>
+                        {isActive && <circle cx={pt.x} cy={pt.y} r="8" fill={fillColor} fillOpacity="0.25" />}
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={isActive ? 5 : 3.8}
+                          fill={fillColor}
+                          stroke="#0f172a"
+                          strokeWidth="1.4"
+                        >
+                          <title>{`${pt.month}: ${formatUSD(pt.row.currentBalance)} · APR ${pt.row.apr}% · Paid ${formatUSD(pt.row.paidAmount)}`}</title>
+                        </circle>
+                      </g>
+                    );
+                  })}
+
+                  {/* X-axis Month Ticks + Full-Height Interactive Hover Hit Targets */}
+                  {chartData.timeline.map((m, idx) => {
+                    const x = xForIdx(idx, chartData.timeline.length);
+                    const total = chartData.timeline.length;
+                    const step = Math.max(1, Math.ceil(total / 7));
+                    const showTick = idx === 0 || idx === total - 1 || idx % step === 0;
+                    const sliceW = PLOT_W / Math.max(1, total - 1);
+                    return (
+                      <g key={`tick-${m}`}>
+                        {showTick && (
+                          <text
+                            x={x}
+                            y={H - 10}
+                            textAnchor={idx === 0 ? 'start' : idx === total - 1 ? 'end' : 'middle'}
+                            fontSize="10"
+                            fontWeight="500"
+                            fill="currentColor"
+                            className="text-[#6b675e] dark:text-slate-400 tabular-nums"
+                          >
+                            {m}
+                          </text>
+                        )}
+                        <rect
+                          x={x - sliceW / 2}
+                          y={PAD_T}
+                          width={Math.max(10, sliceW)}
+                          height={PLOT_H}
+                          fill="transparent"
+                          className="cursor-crosshair"
+                          onMouseEnter={() => setHoverMonth(m)}
+                          onClick={() => setHoverMonth(m)}
+                        />
+                      </g>
+                    );
+                  })}
                 </svg>
-                <p className="mt-1 text-[11px] text-[#6b675e]">
-                  Accessible Summary: {historyRows.length} saved months from {historyRows[0]?.month} ({formatUSD(historyRows[0]?.currentBalance)}) to {historyRows[historyRows.length - 1]?.month} ({formatUSD(historyRows[historyRows.length - 1]?.currentBalance)}).
+
+                <p className="mt-1 text-[11px] text-[#6b675e] dark:text-slate-400">
+                  Accessible Summary: {historyRows.length} saved months from {historyRows[0]?.month} ({formatUSD(historyRows[0]?.currentBalance)}) to {historyRows[historyRows.length - 1]?.month} ({formatUSD(historyRows[historyRows.length - 1]?.currentBalance)})
+                  {chartData.hasApr ? ` · Current APR ${toNum(activeBill.apr).toFixed(2)}%` : ''}
+                  {payoffPath?.applicable ? ` · Projected $0 in ${payoffPath.payoffMonths} months (${payoffPath.payoffMonth})` : ''}.
                 </p>
               </div>
             )}
@@ -202,6 +717,7 @@ export const IndividualBillHistoryModal: React.FC<{
               <thead className="bg-[#edeae2] dark:bg-slate-800">
                 <tr>
                   <th className="p-2.5">Month (Newest First)</th>
+                  <th className="p-2.5 text-right">APR</th>
                   <th className="p-2.5 text-right">Prev Bal</th>
                   <th className="p-2.5 text-right">Cur Bal</th>
                   <th className="p-2.5 text-right">Net Diff</th>
@@ -211,10 +727,17 @@ export const IndividualBillHistoryModal: React.FC<{
                   <th className="p-2.5">Paid Date</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#e3dfd4] dark:divide-slate-800 tabular-nums">
+              <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
                 {descRows.map((r) => (
-                  <tr key={r.month}>
+                  <tr
+                    key={r.month}
+                    onMouseEnter={() => setHoverMonth(r.month)}
+                    className={hoverMonth === r.month ? 'bg-emerald-500/10' : ''}
+                  >
                     <td className="p-2.5 font-semibold">{formatMonthLabel(r.month)}</td>
+                    <td className="p-2.5 text-right text-amber-600 dark:text-amber-300">
+                      {r.apr > 0 ? `${r.apr.toFixed(2)}%` : '—'}
+                    </td>
                     <td className="p-2.5 text-right">{formatUSD(r.previousBalance)}</td>
                     <td className="p-2.5 text-right font-semibold">{formatUSD(r.currentBalance)}</td>
                     <td className={`p-2.5 text-right font-medium ${r.diff < 0 ? 'text-emerald-600' : r.diff > 0 ? 'text-rose-600' : ''}`}>
@@ -254,6 +777,7 @@ export const BalanceAnalyticsModal: React.FC<{
   const [excludeTF, setExcludeTF] = useState(true);
   const [excludeYorktown, setExcludeYorktown] = useState(true);
   const [latestDetailOpen, setLatestDetailOpen] = useState(false);
+  const [hoverMonth, setHoverMonth] = useState<string | null>(null);
 
   // Simulation state
   const [simPayments, setSimPayments] = useState<Record<string, number>>({});
@@ -264,24 +788,44 @@ export const BalanceAnalyticsModal: React.FC<{
 
   useEffect(() => {
     if (!open) return;
+    setHoverMonth(null);
     fetchAllAdminMonths().then(setAllMonths).catch(() => {});
     fetchAdminArchives<BillSnapshot>('billSnapshots', 40).then((r) => setSnapshots(r.items || [])).catch(() => {});
   }, [open]);
 
+  const mergedMonths = useMemo(() => {
+    if (!currentMonth) return allMonths;
+    return { ...allMonths, [currentMonth.month]: currentMonth };
+  }, [allMonths, currentMonth]);
+
   const monthsAsc = useMemo(() => {
-    const keys = Object.keys(allMonths).sort();
+    const keys = Object.keys(mergedMonths).sort();
     if (range === '6m') return keys.slice(-6);
     if (range === '1y') return keys.slice(-12);
     return keys;
-  }, [allMonths, range]);
+  }, [mergedMonths, range]);
 
   const indexedSeries = useMemo(
     () =>
-      buildIndexedBalanceSeries(allMonths, monthsAsc, {
+      buildIndexedBalanceSeries(mergedMonths, monthsAsc, {
         excludeThirdFederal: excludeTF,
         excludeYorktownTaxes: excludeYorktown,
       }),
-    [allMonths, excludeTF, excludeYorktown, monthsAsc]
+    [mergedMonths, excludeTF, excludeYorktown, monthsAsc]
+  );
+
+  const portfolioAnalytics = useMemo(
+    () =>
+      buildPortfolioAnalyticsSeries(
+        mergedMonths,
+        monthsAsc,
+        {
+          excludeThirdFederal: excludeTF,
+          excludeYorktownTaxes: excludeYorktown,
+        },
+        currentMonth?.month
+      ),
+    [currentMonth?.month, excludeTF, excludeYorktown, mergedMonths, monthsAsc]
   );
 
   // Latest-month comparison (only same bill identity in both months)
@@ -289,9 +833,9 @@ export const BalanceAnalyticsModal: React.FC<{
     if (monthsAsc.length < 2) return null;
     const prevYM = monthsAsc[monthsAsc.length - 2];
     const currYM = monthsAsc[monthsAsc.length - 1];
-    const prevMap = new Map((allMonths[prevYM]?.bills || []).map((b) => [getBillIdentityKey(b), b]));
+    const prevMap = new Map((mergedMonths[prevYM]?.bills || []).map((b) => [getBillIdentityKey(b), b]));
     const rows: { name: string; prev: number; curr: number; delta: number }[] = [];
-    for (const b of allMonths[currYM]?.bills || []) {
+    for (const b of mergedMonths[currYM]?.bills || []) {
       const nameL = b.name.toLowerCase();
       if (excludeTF && nameL.includes('third federal')) continue;
       if (excludeYorktown && (nameL.includes('yorktown') || b.type === 'Taxes')) continue;
@@ -303,18 +847,18 @@ export const BalanceAnalyticsModal: React.FC<{
     }
     const netDelta = round2(rows.reduce((s, r) => s + r.delta, 0));
     return { prevYM, currYM, rows: rows.sort((a, b) => a.delta - b.delta), netDelta };
-  }, [allMonths, excludeTF, excludeYorktown, monthsAsc]);
+  }, [mergedMonths, excludeTF, excludeYorktown, monthsAsc]);
 
   // Credit Cards Comparison (Card Finder - including hidden cards in overall totals)
   const cardComparison = useMemo(() => {
-    const keys = Object.keys(allMonths).sort();
+    const keys = Object.keys(mergedMonths).sort();
     if (keys.length === 0) return { prevYM: '', currYM: '', cards: [], totalPrev: 0, totalCurr: 0 };
-    const currYM = currentMonth?.month && allMonths[currentMonth.month] ? currentMonth.month : keys[keys.length - 1];
+    const currYM = currentMonth?.month && mergedMonths[currentMonth.month] ? currentMonth.month : keys[keys.length - 1];
     const idx = keys.indexOf(currYM);
     const prevYM = idx > 0 ? keys[idx - 1] : currYM;
-    const prevMap = new Map((allMonths[prevYM]?.bills || []).map((b) => [getBillIdentityKey(b), b]));
+    const prevMap = new Map((mergedMonths[prevYM]?.bills || []).map((b) => [getBillIdentityKey(b), b]));
 
-    const cards = (allMonths[currYM]?.bills || [])
+    const cards = (mergedMonths[currYM]?.bills || [])
       .filter((b) => b.type === 'Credit Card' || b.type === 'Merchant Card')
       .map((b) => {
         const p = prevMap.get(getBillIdentityKey(b));
@@ -341,9 +885,7 @@ export const BalanceAnalyticsModal: React.FC<{
       totalPrev: round2(cards.reduce((s, c) => s + c.prevBal, 0)),
       totalCurr: round2(cards.reduce((s, c) => s + c.currBal, 0)),
     };
-  }, [allMonths, currentMonth?.month]);
-
-  const COLORS = ['#0f766e', '#2563eb', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#4f46e5'];
+  }, [mergedMonths, currentMonth?.month]);
 
   // Simulation rows
   const simRows = useMemo(() => {
@@ -353,9 +895,10 @@ export const BalanceAnalyticsModal: React.FC<{
         const extra = simPayments[b.id] ?? toNum(b.proposedAmount || b.amount);
         const metrics = calculateBillRowMetrics({ ...b, paidAmount: extra }, 'current');
         const newBal = round2(Math.max(0, toNum(b.currentBalance) - metrics.estimatedPrincipal));
-        return { bill: b, simPay: extra, metrics, newBal };
+        const payoff = buildPayoffPathSeries({ ...b, proposedAmount: extra }, currentMonth?.month || getTodayNY().slice(0, 7), 24);
+        return { bill: b, simPay: extra, metrics, newBal, payoff };
       });
-  }, [currentMonth?.bills, simPayments]);
+  }, [currentMonth?.bills, currentMonth?.month, simPayments]);
 
   const handleApplySim = async () => {
     if (!currentMonth || !onApplySimulation) return;
@@ -367,12 +910,60 @@ export const BalanceAnalyticsModal: React.FC<{
     pushToast({ tone: 'success', title: 'Applied simulation proposed amounts' });
   };
 
+  // Multi-series chart coordinates (combines saved months & applicable <= 2-year portfolio path to zero)
+  const trendsTimeline = useMemo(() => {
+    const monthSet = new Set<string>(monthsAsc);
+    if (portfolioAnalytics.portfolioZeroPath.applicable) {
+      for (const pt of portfolioAnalytics.portfolioZeroPath.points) {
+        monthSet.add(pt.month);
+      }
+    }
+    return Array.from(monthSet).sort();
+  }, [monthsAsc, portfolioAnalytics]);
+
+  const W = 800;
+  const H = 275;
+  const PAD_L = 46;
+  const PAD_R = portfolioAnalytics.latestWeightedApr !== null ? 52 : 24;
+  const PAD_T = 22;
+  const PAD_B = 34;
+  const PLOT_W = W - PAD_L - PAD_R;
+  const PLOT_H = H - PAD_T - PAD_B;
+  const maxAprScale = Math.max(
+    15,
+    Math.ceil((Math.max(0, ...portfolioAnalytics.weightedAprByMonth.map((w) => w.weightedApr || 0)) + 5) / 5) * 5
+  );
+
+  const xPos = (m: string) => {
+    const idx = trendsTimeline.indexOf(m);
+    if (idx < 0) return PAD_L;
+    return PAD_L + (idx / Math.max(1, trendsTimeline.length - 1)) * PLOT_W;
+  };
+  const yIdx = (idxVal: number) => {
+    const clamped = Math.min(140, Math.max(0, idxVal));
+    return PAD_T + PLOT_H - (clamped / 140) * PLOT_H;
+  };
+  const yApr = (aprVal: number) => {
+    const clamped = Math.min(maxAprScale, Math.max(0, aprVal));
+    return PAD_T + PLOT_H - (clamped / maxAprScale) * PLOT_H;
+  };
+
+  const activeHoverMonth = hoverMonth || (monthsAsc.length > 0 ? monthsAsc[monthsAsc.length - 1] : null);
+  const activeHoverApr = activeHoverMonth
+    ? portfolioAnalytics.weightedAprByMonth.find((w) => w.month === activeHoverMonth)?.weightedApr ??
+      portfolioAnalytics.portfolioZeroPath.points.find((p) => p.month === activeHoverMonth)?.weightedApr ??
+      null
+    : null;
+  const activeHoverPayoff = activeHoverMonth
+    ? portfolioAnalytics.portfolioZeroPath.points.find((p) => p.month === activeHoverMonth)
+    : undefined;
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Balance Progress, Card Finder & Simulation"
-      subtitle="Multi-month indexed trajectories, 15-card comparison grid, prospective payoff simulation, and snapshots"
+      subtitle="Vivid multi-month indexed trajectories, weighted APR %, <= 2-year payoff paths, and card comparison"
       size="full"
       allowPopout
     >
@@ -423,14 +1014,16 @@ export const BalanceAnalyticsModal: React.FC<{
                   {([
                     { id: 'trends', label: 'Indexed Trend Lines' },
                     { id: 'ranked', label: 'Ranked Changes' },
-                    { id: 'interest', label: 'Interest Impact' },
+                    { id: 'interest', label: 'Interest & 2-Yr Payoff' },
                   ] as const).map((v) => (
                     <button
                       key={v.id}
                       type="button"
                       onClick={() => setProgressView(v.id)}
                       className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                        progressView === v.id ? 'bg-[#faf8f4] text-[#1a1917] shadow-xs dark:bg-slate-700 dark:text-white' : 'text-[#5c5953] dark:text-slate-300'
+                        progressView === v.id
+                          ? 'bg-[#faf8f4] text-[#1a1917] shadow-xs dark:bg-slate-700 dark:text-white'
+                          : 'text-[#5c5953] dark:text-slate-300'
                       }`}
                     >
                       {v.label}
@@ -451,8 +1044,21 @@ export const BalanceAnalyticsModal: React.FC<{
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#e3dfd4] bg-[#efece4] px-3 py-2 text-xs text-[#5c5953] dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300">
-              <strong>Methodology:</strong> Per-bill index is <strong>100</strong> at the first nonzero saved balance in the selected window (index 80 = 20% lower than baseline). Exclusions active: {[excludeTF && 'Third Federal', excludeYorktown && 'Yorktown Taxes'].filter(Boolean).join(', ') || 'None'}.
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e3dfd4] bg-[#efece4] px-3 py-2 text-xs text-[#5c5953] dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300">
+              <div>
+                <strong>Methodology:</strong> Per-bill index is <strong>100</strong> at the first nonzero saved balance in the selected window (index 80 = 20% lower than baseline). Exclusions:{' '}
+                {[excludeTF && 'Third Federal', excludeYorktown && 'Yorktown Taxes'].filter(Boolean).join(', ') || 'None'}.
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-semibold tabular-nums">
+                {portfolioAnalytics.latestWeightedApr !== null && (
+                  <span className="rounded-lg bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-300">
+                    Weighted APR: {portfolioAnalytics.latestWeightedApr.toFixed(2)}%
+                  </span>
+                )}
+                <span className="rounded-lg bg-cyan-500/15 px-2 py-0.5 text-cyan-700 dark:text-cyan-300">
+                  {portfolioAnalytics.shortTermPayoffCount}/{portfolioAnalytics.eligiblePayoffBillsCount} accounts reach $0 in ≤ 24 mo
+                </span>
+              </div>
             </div>
 
             {/* Collapsible Latest-Month Change Panel */}
@@ -490,63 +1096,256 @@ export const BalanceAnalyticsModal: React.FC<{
             )}
 
             {progressView === 'trends' && (
-              <div className="rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-4 dark:border-slate-800 dark:bg-slate-900">
-                <svg viewBox="0 0 760 250" className="h-64 w-full" role="img" aria-label="All bills indexed balance progress chart">
-                  <line x1="45" y1="20" x2="45" y2="215" stroke="currentColor" className="text-slate-300 dark:text-slate-700" />
-                  <line x1="45" y1="215" x2="740" y2="215" stroke="currentColor" className="text-slate-300 dark:text-slate-700" />
-                  {/* Index 100 baseline dashed line */}
-                  <line x1="45" y1="90" x2="740" y2="90" stroke="#94a3b8" strokeDasharray="4 4" />
-                  <text x="6" y="94" fontSize="10" fill="#64748b">100</text>
-                  <text x="6" y="26" fontSize="10" fill="#64748b">140</text>
-                  <text x="12" y="216" fontSize="10" fill="#64748b">0</text>
+              <div className="rounded-xl border border-[#dcd8ce] bg-gradient-to-b from-[#faf8f4] to-[#f1ede3] p-4 shadow-sm dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-950">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-semibold text-[#4a463f] dark:text-slate-200">
+                      Top 8 Indexed Balance Lines (100 = Start)
+                    </span>
+                    {portfolioAnalytics.latestWeightedApr !== null && (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
+                        <span className="inline-block h-0.5 w-4 bg-amber-400" />
+                        Portfolio Avg APR (%)
+                      </span>
+                    )}
+                    {portfolioAnalytics.portfolioZeroPath.applicable ? (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-cyan-700 dark:text-cyan-300">
+                        <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-cyan-400" />
+                        Combined Path to $0 ({portfolioAnalytics.portfolioZeroPath.payoffMonths} mo)
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-[#6b675e] dark:text-slate-400">
+                        Combined payoff &gt; 24 mo ({portfolioAnalytics.shortTermPayoffCount} individual bills ≤ 24 mo — open any bill chart for its path to $0)
+                      </span>
+                    )}
+                  </div>
 
-                  {indexedSeries.slice(0, 8).map((ser, sIdx) => {
-                    const color = COLORS[sIdx % COLORS.length];
-                    const pts = ser.points
-                      .filter((p) => p.index !== null)
-                      .map((p) => {
-                        const mIdx = monthsAsc.indexOf(p.month);
-                        const x = 50 + (mIdx / Math.max(1, monthsAsc.length - 1)) * 680;
-                        const clampedIdx = Math.min(140, Math.max(0, p.index || 0));
-                        const y = 215 - (clampedIdx / 140) * 195;
-                        return `${x},${y}`;
-                      });
-                    if (pts.length < 2) return null;
+                  {activeHoverMonth && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#dcd8ce] bg-[#faf8f4]/90 px-2.5 py-1 text-[11px] font-medium tabular-nums dark:border-slate-700 dark:bg-slate-800/80">
+                      <span className="font-bold">{formatMonthLabel(activeHoverMonth)}</span>
+                      {activeHoverApr !== null && (
+                        <span>
+                          Weighted APR: <strong className="text-amber-600 dark:text-amber-300">{activeHoverApr.toFixed(2)}%</strong>
+                        </span>
+                      )}
+                      {activeHoverPayoff && (
+                        <span>
+                          Projected Portfolio: <strong className="text-cyan-600 dark:text-cyan-300">{formatUSD(activeHoverPayoff.balance)} (Idx {activeHoverPayoff.index})</strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <svg
+                  viewBox={`0 0 ${W} ${H}`}
+                  className="h-64 w-full select-none"
+                  role="img"
+                  aria-label="All bills indexed balance progress and APR chart"
+                  onMouseLeave={() => setHoverMonth(null)}
+                >
+                  <defs>
+                    <filter id="multiSeriesGlow" x="-5%" y="-10%" width="110%" height="120%">
+                      <feDropShadow dx="0" dy="1.5" stdDeviation="2" floodColor="#0ea5e9" floodOpacity="0.28" />
+                    </filter>
+                  </defs>
+
+                  {/* Horizontal gridlines */}
+                  {[0, 35, 70, 100, 140].map((tick) => {
+                    const y = yIdx(tick);
+                    const isBase = tick === 100;
+                    const aprTick = round2((tick / 140) * maxAprScale);
                     return (
-                      <polyline
-                        key={ser.key}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth="2.5"
-                        points={pts.join(' ')}
-                      >
-                        <title>{`${ser.name}: Baseline ${formatUSD(ser.baselineBalance)} → Latest ${formatUSD(ser.latestBalance)} (Index ${ser.latestIndex})`}</title>
-                      </polyline>
+                      <g key={tick}>
+                        <line
+                          x1={PAD_L}
+                          y1={y}
+                          x2={W - PAD_R}
+                          y2={y}
+                          stroke={isBase ? '#94a3b8' : 'currentColor'}
+                          strokeDasharray={isBase ? '5 4' : tick === 0 ? undefined : '3 4'}
+                          className={isBase ? '' : tick === 0 ? 'text-slate-400/70 dark:text-slate-600' : 'text-slate-300/60 dark:text-slate-700/60'}
+                        />
+                        <text
+                          x={PAD_L - 8}
+                          y={y + 3.5}
+                          textAnchor="end"
+                          fontSize="10"
+                          fontWeight={isBase ? '700' : '500'}
+                          fill="currentColor"
+                          className={isBase ? 'text-slate-600 dark:text-slate-300' : 'text-[#6b675e] dark:text-slate-400'}
+                        >
+                          {tick}
+                        </text>
+                        {portfolioAnalytics.latestWeightedApr !== null && (
+                          <text
+                            x={W - PAD_R + 8}
+                            y={y + 3.5}
+                            textAnchor="start"
+                            fontSize="10"
+                            fontWeight="600"
+                            fill="#f59e0b"
+                            className="tabular-nums"
+                          >
+                            {aprTick.toFixed(0)}%
+                          </text>
+                        )}
+                      </g>
                     );
                   })}
-                  {monthsAsc.map((m, i) =>
-                    i === 0 || i === monthsAsc.length - 1 || i % Math.ceil(monthsAsc.length / 6) === 0 ? (
-                      <text
-                        key={m}
-                        x={45 + (i / Math.max(1, monthsAsc.length - 1)) * 680 - 14}
-                        y="236"
-                        fontSize="10"
-                        fill="#64748b"
-                      >
-                        {m}
-                      </text>
-                    ) : null
+
+                  {/* Hover crosshair */}
+                  {activeHoverMonth && trendsTimeline.includes(activeHoverMonth) && (
+                    <line
+                      x1={xPos(activeHoverMonth)}
+                      y1={PAD_T}
+                      x2={xPos(activeHoverMonth)}
+                      y2={PAD_T + PLOT_H}
+                      stroke="#94a3b8"
+                      strokeOpacity="0.55"
+                      strokeWidth="1.2"
+                    />
                   )}
+
+                  {/* Top 8 bill index curves */}
+                  {indexedSeries.slice(0, 8).map((ser, sIdx) => {
+                    const color = VIVID_SERIES_COLORS[sIdx % VIVID_SERIES_COLORS.length];
+                    const coords = ser.points
+                      .filter((p) => p.index !== null)
+                      .map((p) => ({
+                        month: p.month,
+                        x: xPos(p.month),
+                        y: yIdx(p.index || 0),
+                        point: p,
+                      }));
+                    if (coords.length < 2) return null;
+                    const d = buildSmoothSvgPath(coords);
+                    const last = coords[coords.length - 1];
+                    const hovered = activeHoverMonth ? coords.find((c) => c.month === activeHoverMonth) : null;
+                    return (
+                      <g key={ser.key}>
+                        <path d={d} fill="none" stroke={color} strokeWidth="2.4" strokeLinecap="round" opacity="0.92">
+                          <title>{`${ser.name}: Baseline ${formatUSD(ser.baselineBalance)} → Latest ${formatUSD(ser.latestBalance)} (Idx ${ser.latestIndex})`}</title>
+                        </path>
+                        <circle cx={last.x} cy={last.y} r="3.2" fill={color} stroke="#0f172a" strokeWidth="1" />
+                        {hovered && (
+                          <circle cx={hovered.x} cy={hovered.y} r="4.5" fill={color} stroke="#ffffff" strokeWidth="1.5" />
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {/* Combined <= 2-year Path to Zero Balance curve when applicable */}
+                  {portfolioAnalytics.portfolioZeroPath.applicable && (() => {
+                    const pCoords = portfolioAnalytics.portfolioZeroPath.points.map((p) => ({
+                      month: p.month,
+                      x: xPos(p.month),
+                      y: yIdx(p.index),
+                    }));
+                    const d = buildSmoothSvgPath(pCoords);
+                    const last = pCoords[pCoords.length - 1];
+                    return (
+                      <g filter="url(#multiSeriesGlow)">
+                        <path d={d} fill="none" stroke="#22d3ee" strokeWidth="3.2" strokeDasharray="7 4" strokeLinecap="round" />
+                        {last && (
+                          <>
+                            <circle cx={last.x} cy={last.y} r="5.5" fill="#22d3ee" stroke="#0f172a" strokeWidth="1.4" />
+                            <text x={last.x - 4} y={last.y - 10} textAnchor="end" fontSize="9.5" fontWeight="700" fill="#22d3ee">
+                              $0 ({portfolioAnalytics.portfolioZeroPath.payoffMonths} mo)
+                            </text>
+                          </>
+                        )}
+                      </g>
+                    );
+                  })()}
+
+                  {/* Portfolio Weighted Interest Rate (APR %) overlay line */}
+                  {(() => {
+                    const aprCoords = portfolioAnalytics.weightedAprByMonth
+                      .filter((w) => w.weightedApr !== null && w.weightedApr > 0)
+                      .map((w) => ({
+                        month: w.month,
+                        x: xPos(w.month),
+                        y: yApr(w.weightedApr || 0),
+                        apr: w.weightedApr || 0,
+                      }));
+                    if (aprCoords.length < 2) return null;
+                    const d = buildSmoothSvgPath(aprCoords);
+                    const hovered = activeHoverMonth ? aprCoords.find((c) => c.month === activeHoverMonth) : null;
+                    return (
+                      <g>
+                        <path d={d} fill="none" stroke="#fbbf24" strokeWidth="2.4" strokeLinecap="round" />
+                        {aprCoords.map((c, idx) =>
+                          idx === 0 || idx === aprCoords.length - 1 || (hovered && c.month === hovered.month) ? (
+                            <rect
+                              key={c.month}
+                              x={c.x - 3}
+                              y={c.y - 3}
+                              width="6"
+                              height="6"
+                              rx="1"
+                              transform={`rotate(45 ${c.x} ${c.y})`}
+                              fill="#fbbf24"
+                              stroke="#0f172a"
+                              strokeWidth="1"
+                            />
+                          ) : null
+                        )}
+                      </g>
+                    );
+                  })()}
+
+                  {/* X-axis ticks + hit areas */}
+                  {trendsTimeline.map((m, i) => {
+                    const x = xPos(m);
+                    const step = Math.max(1, Math.ceil(trendsTimeline.length / 7));
+                    const sliceW = PLOT_W / Math.max(1, trendsTimeline.length - 1);
+                    return (
+                      <g key={m}>
+                        {(i === 0 || i === trendsTimeline.length - 1 || i % step === 0) && (
+                          <text
+                            x={x}
+                            y={H - 10}
+                            textAnchor={i === 0 ? 'start' : i === trendsTimeline.length - 1 ? 'end' : 'middle'}
+                            fontSize="10"
+                            fill="currentColor"
+                            className="text-[#6b675e] dark:text-slate-400 tabular-nums"
+                          >
+                            {m}
+                          </text>
+                        )}
+                        <rect
+                          x={x - sliceW / 2}
+                          y={PAD_T}
+                          width={Math.max(10, sliceW)}
+                          height={PLOT_H}
+                          fill="transparent"
+                          className="cursor-crosshair"
+                          onMouseEnter={() => setHoverMonth(m)}
+                          onClick={() => setHoverMonth(m)}
+                        />
+                      </g>
+                    );
+                  })}
                 </svg>
 
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {indexedSeries.slice(0, 8).map((ser, sIdx) => (
-                    <div key={ser.key} className="flex items-center gap-1.5 rounded-lg border border-[#e3dfd4] px-2 py-1 text-xs dark:border-slate-800">
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: COLORS[sIdx % COLORS.length] }} />
-                      <span className="font-medium">{ser.name}</span>
-                      <span className="tabular-nums text-[#6b675e]">Idx {ser.latestIndex ?? '—'}</span>
-                    </div>
-                  ))}
+                  {indexedSeries.slice(0, 8).map((ser, sIdx) => {
+                    const color = VIVID_SERIES_COLORS[sIdx % VIVID_SERIES_COLORS.length];
+                    const hoverPt = activeHoverMonth ? ser.points.find((p) => p.month === activeHoverMonth) : null;
+                    return (
+                      <div
+                        key={ser.key}
+                        className="flex items-center gap-1.5 rounded-lg border border-[#e3dfd4] bg-[#faf8f4]/80 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800/70"
+                      >
+                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color, boxShadow: `0 0 6px ${color}` }} />
+                        <span className="font-semibold">{ser.name}</span>
+                        <span className="tabular-nums text-[#6b675e] dark:text-slate-400">
+                          Idx {hoverPt?.index ?? ser.latestIndex ?? '—'}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -564,7 +1363,7 @@ export const BalanceAnalyticsModal: React.FC<{
                       <th className="p-2.5 text-right">Index (100 base)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#e3dfd4] dark:divide-slate-800 tabular-nums">
+                  <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
                     {[...indexedSeries]
                       .sort((a, b) => a.changeDollar - b.changeDollar)
                       .map((s) => (
@@ -595,23 +1394,42 @@ export const BalanceAnalyticsModal: React.FC<{
                       <th className="p-2.5 text-right">Est. Monthly Interest</th>
                       <th className="p-2.5 text-right">Due Amount</th>
                       <th className="p-2.5">Pay More Guidance</th>
+                      <th className="p-2.5">Path to $0 (≤ 2 Yr)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#e3dfd4] dark:divide-slate-800 tabular-nums">
+                  <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
                     {(currentMonth?.bills || [])
                       .filter((b) => toNum(b.currentBalance) > 0)
                       .map((b) => {
                         const m = calculateBillRowMetrics(b, 'current');
+                        const payoff = buildPayoffPathSeries(b, currentMonth?.month || getTodayNY().slice(0, 7), 24);
                         return (
                           <tr key={b.id}>
                             <td className="p-2.5 font-semibold">{b.name}</td>
-                            <td className="p-2.5 text-right">{m.apr ? `${m.apr}%` : '—'}</td>
+                            <td className="p-2.5 text-right text-amber-600 dark:text-amber-300">
+                              {m.apr ? `${m.apr}%` : '—'}
+                            </td>
                             <td className="p-2.5 text-right">{formatUSD(b.currentBalance)}</td>
                             <td className="p-2.5 text-right text-amber-700 dark:text-amber-300">
                               {formatUSD(m.estimatedInterest)} {m.interestIsEstimate ? '(Est.)' : ''}
                             </td>
                             <td className="p-2.5 text-right">{formatUSD(b.amount)}</td>
                             <td className="p-2.5 font-medium">{m.payMoreLabel}</td>
+                            <td className="p-2.5">
+                              {payoff.applicable ? (
+                                <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">
+                                  {payoff.payoffMonths} mo ({payoff.payoffMonth})
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                                  {payoff.reason === 'exceeds-24-months'
+                                    ? `> 24 mo (Needs ${formatUSD(payoff.required24MonthPayment)}/mo)`
+                                    : payoff.reason === 'interest-exceeds-payment'
+                                    ? 'Payment <= Interest'
+                                    : '—'}
+                                </span>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
@@ -700,10 +1518,11 @@ export const BalanceAnalyticsModal: React.FC<{
                     <th className="p-2.5 text-right">Prospective Payment ($)</th>
                     <th className="p-2.5 text-right">Est. Principal</th>
                     <th className="p-2.5 text-right">Projected Bal</th>
+                    <th className="p-2.5">Path to $0 (≤ 2 Yr)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#e3dfd4] dark:divide-slate-800 tabular-nums">
-                  {simRows.map(({ bill, simPay, metrics, newBal }) => (
+                <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
+                  {simRows.map(({ bill, simPay, metrics, newBal, payoff }) => (
                     <tr key={bill.id}>
                       <td className="p-2.5 font-semibold">{bill.name}</td>
                       <td className="p-2.5 text-right">{formatUSD(bill.currentBalance)}</td>
@@ -721,6 +1540,17 @@ export const BalanceAnalyticsModal: React.FC<{
                       </td>
                       <td className="p-2.5 text-right text-emerald-600">{formatUSD(metrics.estimatedPrincipal)}</td>
                       <td className="p-2.5 text-right font-bold">{formatUSD(newBal)}</td>
+                      <td className="p-2.5">
+                        {payoff.applicable ? (
+                          <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">
+                            {payoff.payoffMonths} mo ({payoff.payoffMonth})
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-[#6b675e]">
+                            {payoff.reason === 'exceeds-24-months' ? '> 24 mo' : '—'}
+                          </span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

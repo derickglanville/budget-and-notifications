@@ -292,39 +292,113 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
             </div>
 
             {/* Cold-Season Usage Chart */}
-            <div className="rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-4 dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="text-sm font-bold">Cold-Season Gauge &amp; Interval Usage (Sep–Apr)</h3>
-              <svg viewBox="0 0 700 180" className="mt-2 h-44 w-full" role="img" aria-label="Home heating oil gauge level chart">
-                <line x1="40" y1="15" x2="40" y2="150" stroke="currentColor" className="text-slate-300 dark:text-slate-700" />
-                <line x1="40" y1="150" x2="680" y2="150" stroke="currentColor" className="text-slate-300 dark:text-slate-700" />
-                {/* 25% reserve line */}
-                <line x1="40" y1={150 - 0.25 * 130} x2="680" y2={150 - 0.25 * 130} stroke="#dc2626" strokeDasharray="4 4" />
-                <text x="6" y={154 - 0.25 * 130} fontSize="10" fill="#dc2626">25%</text>
-                {chartReadings.length > 1 && (
-                  <polyline
-                    fill="none"
-                    stroke="#ea580c"
-                    strokeWidth="3"
-                    points={chartReadings
-                      .map((item, i) => {
-                        const x = 50 + (i / Math.max(1, chartReadings.length - 1)) * 610;
-                        const y = 150 - (Math.min(100, item.reading.percent) / 100) * 130;
-                        return `${x},${y}`;
-                      })
-                      .join(' ')}
-                  />
-                )}
+            <div className="rounded-xl border border-[#dcd8ce] bg-gradient-to-b from-[#faf8f4] to-[#f1ede3] p-4 shadow-sm dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-950">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold">Cold-Season Gauge &amp; Interval Usage (Sep–Apr)</h3>
+                <div className="flex items-center gap-3 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
+                    <span className="h-2.5 w-2.5 rounded-full bg-orange-500 shadow-[0_0_8px_#f97316]" />
+                    Tank Level (%)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-rose-600 dark:text-rose-400">
+                    <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-rose-500" />
+                    25% Reserve
+                  </span>
+                </div>
+              </div>
+              <svg viewBox="0 0 720 200" className="mt-2 h-48 w-full select-none" role="img" aria-label="Home heating oil gauge level chart">
+                <defs>
+                  <linearGradient id="oilTankGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#f97316" stopOpacity="0.38" />
+                    <stop offset="70%" stopColor="#fbbf24" stopOpacity="0.1" />
+                    <stop offset="100%" stopColor="#fbbf24" stopOpacity="0.01" />
+                  </linearGradient>
+                  <filter id="oilLineGlow" x="-10%" y="-20%" width="120%" height="140%">
+                    <feDropShadow dx="0" dy="2" stdDeviation="2.5" floodColor="#f97316" floodOpacity="0.35" />
+                  </filter>
+                </defs>
+                {[0, 25, 50, 75, 100].map((pct) => {
+                  const y = 165 - (pct / 100) * 140;
+                  const isReserve = pct === 25;
+                  return (
+                    <g key={pct}>
+                      <line
+                        x1="46"
+                        y1={y}
+                        x2="690"
+                        y2={y}
+                        stroke={isReserve ? '#f43f5e' : 'currentColor'}
+                        strokeDasharray={isReserve ? '5 4' : pct === 0 ? undefined : '3 4'}
+                        className={isReserve ? '' : pct === 0 ? 'text-slate-400/70 dark:text-slate-600' : 'text-slate-300/60 dark:text-slate-700/70'}
+                      />
+                      <text
+                        x="38"
+                        y={y + 3.5}
+                        textAnchor="end"
+                        fontSize="10"
+                        fontWeight={isReserve ? '700' : '500'}
+                        fill={isReserve ? '#f43f5e' : 'currentColor'}
+                        className={isReserve ? '' : 'text-[#6b675e] dark:text-slate-400 tabular-nums'}
+                      >
+                        {pct}%
+                      </text>
+                    </g>
+                  );
+                })}
+                {chartReadings.length > 1 && (() => {
+                  const pts = chartReadings.map((item, i) => ({
+                    x: 56 + (i / Math.max(1, chartReadings.length - 1)) * 620,
+                    y: 165 - (Math.min(100, item.reading.percent) / 100) * 140,
+                  }));
+                  const lineCoords = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+                  const areaD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} ${pts
+                    .slice(1)
+                    .map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                    .join(' ')} L ${pts[pts.length - 1].x.toFixed(1)} 165 L ${pts[0].x.toFixed(1)} 165 Z`;
+                  return (
+                    <>
+                      <path d={areaD} fill="url(#oilTankGrad)" />
+                      <polyline
+                        fill="none"
+                        stroke="#f97316"
+                        strokeWidth="3.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        filter="url(#oilLineGlow)"
+                        points={lineCoords}
+                      />
+                    </>
+                  );
+                })()}
                 {chartReadings.map((item, i) => {
-                  const x = 50 + (i / Math.max(1, chartReadings.length - 1)) * 610;
-                  const y = 150 - (Math.min(100, item.reading.percent) / 100) * 130;
+                  const x = 56 + (i / Math.max(1, chartReadings.length - 1)) * 620;
+                  const y = 165 - (Math.min(100, item.reading.percent) / 100) * 140;
+                  const step = Math.max(1, Math.ceil(chartReadings.length / 8));
                   return (
                     <g key={item.reading.id}>
-                      <circle cx={x} cy={y} r={item.isAnomaly ? 6 : 4} fill={item.isAnomaly ? '#dc2626' : '#f97316'}>
+                      {item.isAnomaly && <circle cx={x} cy={y} r="9" fill="#f43f5e" fillOpacity="0.25" />}
+                      <circle
+                        cx={x}
+                        cy={y}
+                        r={item.isAnomaly ? 5.5 : 4}
+                        fill={item.isAnomaly ? '#f43f5e' : '#fb923c'}
+                        stroke="#0f172a"
+                        strokeWidth="1.3"
+                      >
                         <title>{`${item.reading.date}: ${item.reading.percent}% (${item.estimatedGallons} gal)${item.gallonsUsed !== null ? ` · Used ${item.gallonsUsed} gal` : ''}`}</title>
                       </circle>
-                      <text x={x - 18} y="168" fontSize="9" fill="#64748b">
-                        {item.reading.date.slice(5)}
-                      </text>
+                      {(i === 0 || i === chartReadings.length - 1 || i % step === 0) && (
+                        <text
+                          x={x}
+                          y="185"
+                          textAnchor={i === 0 ? 'start' : i === chartReadings.length - 1 ? 'end' : 'middle'}
+                          fontSize="10"
+                          fill="currentColor"
+                          className="text-[#6b675e] dark:text-slate-400 tabular-nums"
+                        >
+                          {item.reading.date.slice(5)}
+                        </text>
+                      )}
                     </g>
                   );
                 })}

@@ -1632,6 +1632,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
         onClose={() => setHistoryBill(null)}
         bills={draftMonth.bills}
         initialBill={historyBill}
+        currentMonth={draftMonth.month}
       />
 
       <Modal

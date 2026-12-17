@@ -5,6 +5,8 @@ import {
   applyRecurringObligationsForMonth,
   buildIndexedBalanceSeries,
   buildPaymentAnalysis,
+  buildPayoffPathSeries,
+  buildPortfolioAnalyticsSeries,
   calculateBillRowMetrics,
   calculateMonthSummary,
   copyMonthForward,
@@ -429,4 +431,71 @@ test('isBillPaymentComplete and buildPaymentAnalysis compute exact principal, in
   assert.ok(analysis.narrative.includes('an estimated $55.12 (37%) covers interest at 28.99% APR, leaving $94.88 to reduce principal.'));
   assert.ok(analysis.narrative.includes('Balance: $2,281.77 to $2,186.89 ($94.88 reduced).'));
   assert.ok(analysis.narrative.includes('This payment meets or exceeds that target.'));
+});
+
+test('buildPayoffPathSeries and buildPortfolioAnalyticsSeries compute APR and <= 24-month path to zero when applicable', () => {
+  const bestBuyPath = buildPayoffPathSeries(
+    {
+      currentBalance: 2186.89,
+      apr: '28.99',
+      amount: 100,
+      paidAmount: 150,
+      proposedAmount: 0,
+    },
+    '2026-12',
+    24
+  );
+
+  assert.equal(bestBuyPath.applicable, true);
+  assert.equal(bestBuyPath.reason, 'ok');
+  assert.equal(bestBuyPath.payoffMonths, 19);
+  assert.equal(bestBuyPath.payoffMonth, '2028-07');
+  assert.equal(bestBuyPath.points[0].balance, 2186.89);
+  assert.equal(bestBuyPath.points[bestBuyPath.points.length - 1].balance, 0);
+
+  // Loan taking > 24 months is marked not applicable
+  const longLoan = buildPayoffPathSeries(
+    {
+      currentBalance: 36319.33,
+      apr: '9.99',
+      amount: 589,
+      paidAmount: 591,
+      proposedAmount: 0,
+    },
+    '2026-12',
+    24
+  );
+  assert.equal(longLoan.applicable, false);
+  assert.equal(longLoan.reason, 'exceeds-24-months');
+  assert.equal(longLoan.points.length, 0);
+  assert.ok(longLoan.required24MonthPayment > 1600);
+
+  // Portfolio analytics across 2 short-term cards computes weighted APR and reaches $0 in <= 24 months
+  const months = {
+    '2026-11': {
+      month: '2026-11',
+      monthlyBudgetFund: 5000,
+      monthlyCashUsed: 1000,
+      bills: [
+        { id: '1', name: 'Card A', type: 'Credit Card', apr: '20', currentBalance: 400, amount: 150, paidAmount: 150 },
+        { id: '2', name: 'Card B', type: 'Credit Card', apr: '30', currentBalance: 400, amount: 150, paidAmount: 150 },
+      ],
+    },
+    '2026-12': {
+      month: '2026-12',
+      monthlyBudgetFund: 5000,
+      monthlyCashUsed: 1000,
+      bills: [
+        { id: '1', name: 'Card A', type: 'Credit Card', apr: '20', currentBalance: 256.67, amount: 150, paidAmount: 150 },
+        { id: '2', name: 'Card B', type: 'Credit Card', apr: '30', currentBalance: 260, amount: 150, paidAmount: 150 },
+      ],
+    },
+  };
+
+  const analytics = buildPortfolioAnalyticsSeries(months, ['2026-11', '2026-12'], {}, '2026-12');
+  assert.equal(analytics.weightedAprByMonth[0].weightedApr, 25);
+  assert.equal(analytics.shortTermPayoffCount, 2);
+  assert.equal(analytics.portfolioZeroPath.applicable, true);
+  assert.equal(analytics.portfolioZeroPath.payoffMonths, 2);
+  assert.equal(analytics.portfolioZeroPath.payoffMonth, '2027-02');
 });
