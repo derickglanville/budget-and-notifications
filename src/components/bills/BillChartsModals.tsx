@@ -20,7 +20,9 @@ import {
   buildPortfolioAnalyticsSeries,
   buildTwoYearPayoffPlan,
   calculateBillRowMetrics,
+  formatBillTicker,
   getBillIdentityKey,
+  resolveEndLabelPositions,
   type PayoffStrategyMode,
 } from '../../utils/billMath.ts';
 import { formatDateNY, formatDateTimeNY, formatMonthLabel, getTodayNY } from '../../utils/dates.ts';
@@ -207,11 +209,11 @@ export const IndividualBillHistoryModal: React.FC<{
       ? round2(historyRows[historyRows.length - 1].currentBalance - historyRows[0].currentBalance)
       : 0;
 
-  // Chart coordinates
-  const W = 760;
+  // Chart coordinates (extra right gutter for end-of-line ticker badges)
+  const W = 840;
   const H = 250;
   const PAD_L = 64;
-  const PAD_R = chartData.hasApr ? 54 : 24;
+  const PAD_R = 136;
   const PAD_T = 20;
   const PAD_B = 34;
   const PLOT_W = W - PAD_L - PAD_R;
@@ -822,6 +824,102 @@ export const IndividualBillHistoryModal: React.FC<{
                       </g>
                     );
                   })}
+
+                  {/* End-of-series stock-style ticker tags */}
+                  {(() => {
+                    const tickerBase = formatBillTicker(activeBill.name);
+                    const lastHist = histPoints[histPoints.length - 1];
+                    const lastPay = payoffCurvePoints[payoffCurvePoints.length - 1];
+                    const lastApr = aprPoints[aprPoints.length - 1];
+                    const endItems: {
+                      id: string;
+                      idealY: number;
+                      endX: number;
+                      endY: number;
+                      ticker: string;
+                      valText: string;
+                      color: string;
+                    }[] = [];
+
+                    if (lastHist) {
+                      endItems.push({
+                        id: 'bal',
+                        idealY: lastHist.y,
+                        endX: lastHist.x,
+                        endY: lastHist.y,
+                        ticker: tickerBase,
+                        valText: lastHist.row.currentBalance >= 1000
+                          ? `$${(lastHist.row.currentBalance / 1000).toFixed(1)}k`
+                          : `$${lastHist.row.currentBalance.toFixed(0)}`,
+                        color: '#10b981',
+                      });
+                    }
+                    if (lastPay) {
+                      endItems.push({
+                        id: 'path',
+                        idealY: lastPay.y,
+                        endX: lastPay.x,
+                        endY: lastPay.y,
+                        ticker: 'PATH',
+                        valText: `$0 (${payoffPath?.payoffMonths ?? 0}m)`,
+                        color: '#22d3ee',
+                      });
+                    }
+                    if (lastApr) {
+                      endItems.push({
+                        id: 'apr',
+                        idealY: lastApr.y,
+                        endX: lastApr.x,
+                        endY: lastApr.y,
+                        ticker: 'APR',
+                        valText: `${lastApr.apr.toFixed(1)}%`,
+                        color: '#f59e0b',
+                      });
+                    }
+
+                    const resolved = resolveEndLabelPositions(endItems, 21, PAD_T + 8, PAD_T + PLOT_H - 8);
+                    const pillX = W - 98;
+                    return endItems.map((item) => {
+                      const labelY = resolved.get(item.id) ?? item.idealY;
+                      return (
+                        <g key={`end-${item.id}`}>
+                          <polyline
+                            fill="none"
+                            stroke={item.color}
+                            strokeOpacity="0.65"
+                            strokeWidth="1"
+                            strokeDasharray="2 2"
+                            points={`${item.endX},${item.endY} ${pillX - 6},${labelY}`}
+                          />
+                          <rect
+                            x={pillX}
+                            y={labelY - 9}
+                            width="94"
+                            height="18"
+                            rx="5"
+                            fill="#0f172a"
+                            fillOpacity="0.92"
+                            stroke={item.color}
+                            strokeWidth="1.2"
+                          />
+                          <text x={pillX + 6} y={labelY + 3.5} fontSize="9.5" fontWeight="800" fill={item.color}>
+                            {item.ticker}
+                          </text>
+                          <text
+                            x={pillX + 88}
+                            y={labelY + 3.5}
+                            textAnchor="end"
+                            fontSize="9.5"
+                            fontWeight="700"
+                            fill="#f8fafc"
+                            className="tabular-nums"
+                          >
+                            {item.valText}
+                          </text>
+                        </g>
+                      );
+                    });
+                  })()}
                 </svg>
 
                 <p className="mt-1 text-[11px] text-[#6b675e] dark:text-slate-400">
@@ -900,6 +998,7 @@ export const BalanceAnalyticsModal: React.FC<{
   const [excludeYorktown, setExcludeYorktown] = useState(true);
   const [latestDetailOpen, setLatestDetailOpen] = useState(false);
   const [hoverMonth, setHoverMonth] = useState<string | null>(null);
+  const [focusedSeriesKey, setFocusedSeriesKey] = useState<string | null>(null);
 
   // 2-Year Payoff Strategy Planner state
   const [strategyMode, setStrategyMode] = useState<PayoffStrategyMode>('avalanche');
@@ -1050,10 +1149,10 @@ export const BalanceAnalyticsModal: React.FC<{
     return Array.from(monthSet).sort();
   }, [monthsAsc, portfolioAnalytics]);
 
-  const W = 800;
-  const H = 275;
-  const PAD_L = 46;
-  const PAD_R = portfolioAnalytics.latestWeightedApr !== null ? 52 : 24;
+  const W = 940;
+  const H = 290;
+  const PAD_L = 44;
+  const PAD_R = 192;
   const PAD_T = 22;
   const PAD_B = 34;
   const PLOT_W = W - PAD_L - PAD_R;
@@ -1352,12 +1451,21 @@ export const BalanceAnalyticsModal: React.FC<{
                     const d = buildSmoothSvgPath(coords);
                     const last = coords[coords.length - 1];
                     const hovered = activeHoverMonth ? coords.find((c) => c.month === activeHoverMonth) : null;
+                    const isDimmed = focusedSeriesKey !== null && focusedSeriesKey !== ser.key;
+                    const isFocused = focusedSeriesKey === ser.key;
                     return (
-                      <g key={ser.key}>
-                        <path d={d} fill="none" stroke={color} strokeWidth="2.4" strokeLinecap="round" opacity="0.92">
-                          <title>{`${ser.name}: Baseline ${formatUSD(ser.baselineBalance)} → Latest ${formatUSD(ser.latestBalance)} (Idx ${ser.latestIndex})`}</title>
+                      <g key={ser.key} opacity={isDimmed ? 0.2 : 1}>
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={isFocused ? 3.6 : 2.4}
+                          strokeLinecap="round"
+                          opacity="0.95"
+                        >
+                          <title>{`${ser.name} (${formatBillTicker(ser.name)}): Baseline ${formatUSD(ser.baselineBalance)} → Latest ${formatUSD(ser.latestBalance)} (Idx ${ser.latestIndex})`}</title>
                         </path>
-                        <circle cx={last.x} cy={last.y} r="3.2" fill={color} stroke="#0f172a" strokeWidth="1" />
+                        <circle cx={last.x} cy={last.y} r={isFocused ? 4.8 : 3.4} fill={color} stroke="#0f172a" strokeWidth="1.2" />
                         {hovered && (
                           <circle cx={hovered.x} cy={hovered.y} r="4.5" fill={color} stroke="#ffffff" strokeWidth="1.5" />
                         )}
@@ -1375,15 +1483,10 @@ export const BalanceAnalyticsModal: React.FC<{
                     const d = buildSmoothSvgPath(pCoords);
                     const last = pCoords[pCoords.length - 1];
                     return (
-                      <g filter="url(#multiSeriesGlow)">
+                      <g filter="url(#multiSeriesGlow)" opacity={focusedSeriesKey && focusedSeriesKey !== '__path__' ? 0.3 : 1}>
                         <path d={d} fill="none" stroke="#22d3ee" strokeWidth="3.2" strokeDasharray="7 4" strokeLinecap="round" />
                         {last && (
-                          <>
-                            <circle cx={last.x} cy={last.y} r="5.5" fill="#22d3ee" stroke="#0f172a" strokeWidth="1.4" />
-                            <text x={last.x - 4} y={last.y - 10} textAnchor="end" fontSize="9.5" fontWeight="700" fill="#22d3ee">
-                              $0 ({portfolioAnalytics.portfolioZeroPath.payoffMonths} mo)
-                            </text>
-                          </>
+                          <circle cx={last.x} cy={last.y} r="5" fill="#22d3ee" stroke="#0f172a" strokeWidth="1.4" />
                         )}
                       </g>
                     );
@@ -1403,8 +1506,8 @@ export const BalanceAnalyticsModal: React.FC<{
                     const d = buildSmoothSvgPath(aprCoords);
                     const hovered = activeHoverMonth ? aprCoords.find((c) => c.month === activeHoverMonth) : null;
                     return (
-                      <g>
-                        <path d={d} fill="none" stroke="#fbbf24" strokeWidth="2.4" strokeLinecap="round" />
+                      <g opacity={focusedSeriesKey && focusedSeriesKey !== '__apr__' ? 0.25 : 1}>
+                        <path d={d} fill="none" stroke="#fbbf24" strokeWidth={focusedSeriesKey === '__apr__' ? 3.4 : 2.4} strokeLinecap="round" />
                         {aprCoords.map((c, idx) =>
                           idx === 0 || idx === aprCoords.length - 1 || (hovered && c.month === hovered.month) ? (
                             <rect
@@ -1457,23 +1560,170 @@ export const BalanceAnalyticsModal: React.FC<{
                       </g>
                     );
                   })}
+
+                  {/* Right-side de-overlapped stock-ticker badges at end of every series */}
+                  {(() => {
+                    const endLabels: {
+                      id: string;
+                      focusKey: string;
+                      idealY: number;
+                      endX: number;
+                      endY: number;
+                      ticker: string;
+                      valText: string;
+                      fullName: string;
+                      color: string;
+                    }[] = [];
+
+                    indexedSeries.slice(0, 8).forEach((ser, sIdx) => {
+                      const valid = ser.points.filter((p) => p.index !== null);
+                      if (valid.length < 2) return;
+                      const lastPt = valid[valid.length - 1];
+                      const endX = xPos(lastPt.month);
+                      const endY = yIdx(lastPt.index || 0);
+                      const color = VIVID_SERIES_COLORS[sIdx % VIVID_SERIES_COLORS.length];
+                      endLabels.push({
+                        id: ser.key,
+                        focusKey: ser.key,
+                        idealY: endY,
+                        endX,
+                        endY,
+                        ticker: formatBillTicker(ser.name),
+                        valText: `${Math.round(ser.latestIndex ?? lastPt.index ?? 0)}`,
+                        fullName: `${ser.name} (${formatUSD(ser.latestBalance)} · Idx ${ser.latestIndex})`,
+                        color,
+                      });
+                    });
+
+                    if (portfolioAnalytics.portfolioZeroPath.applicable) {
+                      const pts = portfolioAnalytics.portfolioZeroPath.points;
+                      const lastP = pts[pts.length - 1];
+                      if (lastP) {
+                        const endX = xPos(lastP.month);
+                        const endY = yIdx(lastP.index);
+                        endLabels.push({
+                          id: '__path__',
+                          focusKey: '__path__',
+                          idealY: endY,
+                          endX,
+                          endY,
+                          ticker: 'ZERO',
+                          valText: `${portfolioAnalytics.portfolioZeroPath.payoffMonths}m`,
+                          fullName: `Combined Path to $0 (${portfolioAnalytics.portfolioZeroPath.payoffMonths} mo)`,
+                          color: '#22d3ee',
+                        });
+                      }
+                    }
+
+                    const validAprs = portfolioAnalytics.weightedAprByMonth.filter(
+                      (w) => w.weightedApr !== null && w.weightedApr > 0
+                    );
+                    if (validAprs.length >= 2) {
+                      const lastApr = validAprs[validAprs.length - 1];
+                      const endX = xPos(lastApr.month);
+                      const endY = yApr(lastApr.weightedApr || 0);
+                      endLabels.push({
+                        id: '__apr__',
+                        focusKey: '__apr__',
+                        idealY: endY,
+                        endX,
+                        endY,
+                        ticker: 'APR',
+                        valText: `${(lastApr.weightedApr || 0).toFixed(1)}%`,
+                        fullName: `Portfolio Weighted APR ${(lastApr.weightedApr || 0).toFixed(2)}%`,
+                        color: '#fbbf24',
+                      });
+                    }
+
+                    const resolved = resolveEndLabelPositions(endLabels, 20, PAD_T - 2, PAD_T + PLOT_H + 4);
+                    const badgeX = W - 134;
+                    return endLabels.map((item) => {
+                      const labelY = resolved.get(item.id) ?? item.idealY;
+                      const isActive = focusedSeriesKey === item.focusKey;
+                      const isDimmed = focusedSeriesKey !== null && !isActive;
+                      return (
+                        <g
+                          key={`ticker-${item.id}`}
+                          opacity={isDimmed ? 0.3 : 1}
+                          className="cursor-pointer"
+                          onMouseEnter={() => setFocusedSeriesKey(item.focusKey)}
+                          onMouseLeave={() => setFocusedSeriesKey(null)}
+                          onClick={() =>
+                            setFocusedSeriesKey((cur) => (cur === item.focusKey ? null : item.focusKey))
+                          }
+                        >
+                          <title>{item.fullName}</title>
+                          <polyline
+                            fill="none"
+                            stroke={item.color}
+                            strokeOpacity={isActive ? 0.95 : 0.65}
+                            strokeWidth={isActive ? 1.6 : 1}
+                            strokeDasharray="2 2"
+                            points={`${item.endX},${item.endY} ${badgeX - 18},${item.endY} ${badgeX - 4},${labelY}`}
+                          />
+                          <rect
+                            x={badgeX}
+                            y={labelY - 8.5}
+                            width="126"
+                            height="17"
+                            rx="5"
+                            fill="#0f172a"
+                            fillOpacity="0.94"
+                            stroke={item.color}
+                            strokeWidth={isActive ? 1.8 : 1.1}
+                          />
+                          <circle cx={badgeX + 9} cy={labelY} r="3" fill={item.color} />
+                          <text
+                            x={badgeX + 16}
+                            y={labelY + 3.2}
+                            fontSize="9.5"
+                            fontWeight="800"
+                            fill={item.color}
+                          >
+                            {item.ticker}
+                          </text>
+                          <text
+                            x={badgeX + 120}
+                            y={labelY + 3.2}
+                            textAnchor="end"
+                            fontSize="9.5"
+                            fontWeight="700"
+                            fill="#f8fafc"
+                            className="tabular-nums"
+                          >
+                            {item.valText}
+                          </text>
+                        </g>
+                      );
+                    });
+                  })()}
                 </svg>
 
                 <div className="mt-3 flex flex-wrap gap-2">
                   {indexedSeries.slice(0, 8).map((ser, sIdx) => {
                     const color = VIVID_SERIES_COLORS[sIdx % VIVID_SERIES_COLORS.length];
                     const hoverPt = activeHoverMonth ? ser.points.find((p) => p.month === activeHoverMonth) : null;
+                    const isFocused = focusedSeriesKey === ser.key;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={ser.key}
-                        className="flex items-center gap-1.5 rounded-lg border border-[#e3dfd4] bg-[#faf8f4]/80 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800/70"
+                        onMouseEnter={() => setFocusedSeriesKey(ser.key)}
+                        onMouseLeave={() => setFocusedSeriesKey(null)}
+                        onClick={() => setFocusedSeriesKey((cur) => (cur === ser.key ? null : ser.key))}
+                        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                          isFocused
+                            ? 'border-emerald-400 bg-emerald-500/15'
+                            : 'border-[#e3dfd4] bg-[#faf8f4]/80 dark:border-slate-700 dark:bg-slate-800/70'
+                        }`}
                       >
                         <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color, boxShadow: `0 0 6px ${color}` }} />
+                        <span className="font-bold" style={{ color }}>{formatBillTicker(ser.name)}</span>
                         <span className="font-semibold">{ser.name}</span>
                         <span className="tabular-nums text-[#6b675e] dark:text-slate-400">
                           Idx {hoverPt?.index ?? ser.latestIndex ?? '—'}
                         </span>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -1579,10 +1829,10 @@ export const BalanceAnalyticsModal: React.FC<{
           });
           const traj = plan.trajectory;
           const maxDebt = Math.max(100, ...traj.map((t) => Math.max(t.baselineTotalDebt, t.strategyTotalDebt)));
-          const sW = 760;
+          const sW = 860;
           const sH = 235;
           const sPadL = 62;
-          const sPadR = 24;
+          const sPadR = 132;
           const sPadT = 20;
           const sPadB = 32;
           const sPlotW = sW - sPadL - sPadR;
@@ -1849,6 +2099,78 @@ export const BalanceAnalyticsModal: React.FC<{
                       </g>
                     );
                   })}
+
+                  {/* End-of-series stock-style labels for Minimums Only vs Strategy */}
+                  {basePts.length > 0 && stratPts.length > 0 && (() => {
+                    const bLast = basePts[basePts.length - 1];
+                    const sLast = stratPts[stratPts.length - 1];
+                    const endItems = [
+                      {
+                        id: 'min',
+                        idealY: bLast.y,
+                        endX: bLast.x,
+                        endY: bLast.y,
+                        ticker: 'MIN',
+                        valText: bLast.pt.baselineTotalDebt >= 1000
+                          ? `$${(bLast.pt.baselineTotalDebt / 1000).toFixed(1)}k`
+                          : `$${bLast.pt.baselineTotalDebt.toFixed(0)}`,
+                        color: '#f43f5e',
+                      },
+                      {
+                        id: 'plan',
+                        idealY: sLast.y,
+                        endX: sLast.x,
+                        endY: sLast.y,
+                        ticker: 'PLAN',
+                        valText: sLast.pt.strategyTotalDebt >= 1000
+                          ? `$${(sLast.pt.strategyTotalDebt / 1000).toFixed(1)}k`
+                          : `$${sLast.pt.strategyTotalDebt.toFixed(0)}`,
+                        color: '#10b981',
+                      },
+                    ];
+                    const resolved = resolveEndLabelPositions(endItems, 21, sPadT + 8, sPadT + sPlotH - 8);
+                    const badgeX = sW - 116;
+                    return endItems.map((item) => {
+                      const labelY = resolved.get(item.id) ?? item.idealY;
+                      return (
+                        <g key={item.id}>
+                          <polyline
+                            fill="none"
+                            stroke={item.color}
+                            strokeOpacity="0.65"
+                            strokeWidth="1"
+                            strokeDasharray="2 2"
+                            points={`${item.endX},${item.endY} ${badgeX - 4},${labelY}`}
+                          />
+                          <rect
+                            x={badgeX}
+                            y={labelY - 8.5}
+                            width="110"
+                            height="17"
+                            rx="5"
+                            fill="#0f172a"
+                            fillOpacity="0.94"
+                            stroke={item.color}
+                            strokeWidth="1.2"
+                          />
+                          <text x={badgeX + 7} y={labelY + 3.2} fontSize="9.5" fontWeight="800" fill={item.color}>
+                            {item.ticker}
+                          </text>
+                          <text
+                            x={badgeX + 104}
+                            y={labelY + 3.2}
+                            textAnchor="end"
+                            fontSize="9.5"
+                            fontWeight="700"
+                            fill="#f8fafc"
+                            className="tabular-nums"
+                          >
+                            {item.valText}
+                          </text>
+                        </g>
+                      );
+                    });
+                  })()}
                 </svg>
               </div>
 

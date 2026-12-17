@@ -1406,3 +1406,77 @@ export function buildTwoYearPayoffPlan(
     trajectory,
   };
 }
+
+const KNOWN_TICKERS: [RegExp, string][] = [
+  [/green\s*sky/i, 'GSKY'],
+  [/amex\s*centurion/i, 'ACEN'],
+  [/american\s*express/i, 'AMEX'],
+  [/bank\s*of\s*america/i, 'BOA'],
+  [/amazon/i, 'AMZN'],
+  [/lowe/i, 'LOWE'],
+  [/apple/i, 'AAPL'],
+  [/citi\s*simplicity/i, 'CITI-S'],
+  [/citi\s*bank/i, 'CITI-M'],
+  [/key\s*bank/i, 'KEYB'],
+  [/best\s*buy/i, 'BBY'],
+  [/wells\s*fargo/i, 'WFC'],
+  [/citizen/i, 'CFG'],
+  [/quicksilver|capone/i, 'COF'],
+  [/care\s*credit/i, 'CARE'],
+  [/third\s*federal/i, 'TFED'],
+  [/barclay/i, 'BARC'],
+  [/bj/i, 'BJ'],
+  [/fios/i, 'FIOS'],
+  [/verizon/i, 'VZ'],
+  [/youtube/i, 'YTTV'],
+  [/yorktown/i, 'YTAX'],
+];
+
+/**
+ * Maps a bill or card name into a concise uppercase stock-style ticker badge for chart end-labels.
+ */
+export function formatBillTicker(name: string): string {
+  const clean = String(name || '').trim();
+  for (const [pattern, ticker] of KNOWN_TICKERS) {
+    if (pattern.test(clean)) return ticker;
+  }
+  const words = clean.replace(/[^a-z0-9\s]/gi, ' ').trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words.slice(0, 4).map((w) => w[0]).join('').toUpperCase();
+  }
+  return (words[0] || 'BILL').slice(0, 5).toUpperCase();
+}
+
+/**
+ * De-overlaps vertical chart end-label Y coordinates so adjacent series tickers stay legible.
+ */
+export function resolveEndLabelPositions<T extends { id: string; idealY: number }>(
+  items: T[],
+  minGap: number = 19,
+  minY: number = 18,
+  maxY: number = 250
+): Map<string, number> {
+  const sorted = [...items].sort((a, b) => a.idealY - b.idealY);
+  const ys = sorted.map((it) => Math.max(minY, Math.min(maxY, it.idealY)));
+
+  for (let i = 1; i < ys.length; i++) {
+    if (ys[i] - ys[i - 1] < minGap) {
+      ys[i] = ys[i - 1] + minGap;
+    }
+  }
+
+  if (ys.length > 0 && ys[ys.length - 1] > maxY) {
+    ys[ys.length - 1] = maxY;
+    for (let i = ys.length - 2; i >= 0; i--) {
+      if (ys[i + 1] - ys[i] < minGap) {
+        ys[i] = ys[i + 1] - minGap;
+      }
+    }
+  }
+
+  const out = new Map<string, number>();
+  sorted.forEach((it, i) => {
+    out.set(it.id, round2(Math.max(minY, Math.min(maxY, ys[i]))));
+  });
+  return out;
+}

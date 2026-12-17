@@ -12,7 +12,9 @@ import {
   calculateBillRowMetrics,
   calculateMonthSummary,
   copyMonthForward,
+  formatBillTicker,
   isBillPaymentComplete,
+  resolveEndLabelPositions,
   shouldDefaultHidden,
   sortBillsByDueDate,
 } from '../src/utils/billMath.ts';
@@ -562,4 +564,29 @@ test('analyzeBillPayoffOptions and buildTwoYearPayoffPlan recommend 2-year targe
   });
   assert.equal(snowball.allocations[0].name, 'Amex Centurion'); // $142 smallest balance first -> Quick Win
   assert.equal(snowball.allocations[0].verdict, 'Quick Win (<= 3 mo)');
+});
+
+test('formatBillTicker and resolveEndLabelPositions produce non-overlapping stock-style ticker labels', () => {
+  assert.equal(formatBillTicker('Bank of America'), 'BOA');
+  assert.equal(formatBillTicker('American Express'), 'AMEX');
+  assert.equal(formatBillTicker('Amex Centurion'), 'ACEN');
+  assert.equal(formatBillTicker('Amazon - Chase'), 'AMZN');
+  assert.equal(formatBillTicker('Apple Card'), 'AAPL');
+  assert.equal(formatBillTicker('Citi Simplicity'), 'CITI-S');
+  assert.equal(formatBillTicker('Green Sky - Power Siding ($49,145.93)'), 'GSKY');
+
+  const placed = resolveEndLabelPositions(
+    [
+      { id: 'a', idealY: 120 },
+      { id: 'b', idealY: 121 },
+      { id: 'c', idealY: 123 },
+      { id: 'd', idealY: 25 },
+    ],
+    20,
+    20,
+    260
+  );
+  assert.equal(placed.get('d'), 25);
+  assert.ok((placed.get('b') ?? 0) - (placed.get('a') ?? 0) >= 20);
+  assert.ok((placed.get('c') ?? 0) - (placed.get('b') ?? 0) >= 20);
 });
