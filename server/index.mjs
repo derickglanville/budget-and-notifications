@@ -732,12 +732,20 @@ if (process.argv[1] && (import.meta.url === `file://${process.argv[1].replace(/\
   });
 
   // Check every 60s if NY local time has reached configured daily run time (default 18:30 / 6:30 PM)
+  let lastMissingCredsDate = '';
   const checkDailyReminder = async () => {
     try {
-      const preview = buildAdminBillDueDigest(new Date());
+      const now = new Date();
+      const preview = buildAdminBillDueDigest(now);
       if (!preview.enabled || preview.alreadySent || preview.dueBills.length === 0) return;
-      if (nyTimeHHMM(new Date()) >= preview.runTimeLocal) {
+      if (lastMissingCredsDate === preview.dateKey && !(process.env.SMTP_USER && process.env.SMTP_PASS)) {
+        return;
+      }
+      if (nyTimeHHMM(now) >= preview.runTimeLocal) {
         const res = await sendAdminBillDueReminder();
+        if (res.status === 'failed' && String(res.error || '').includes('SMTP credentials missing')) {
+          lastMissingCredsDate = preview.dateKey;
+        }
         console.log('[scheduler] 6:30 PM Admin bill due reminder result:', res.status, res.message || res.error || '');
       }
     } catch (err) {
