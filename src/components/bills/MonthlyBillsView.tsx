@@ -34,14 +34,17 @@ import { deleteAdminMonth } from '../../services/api.ts';
 import type { BillAuditEntry, BillRecord, MonthlyBudget } from '../../types/index.ts';
 import {
   applyBillFieldPatch,
+  buildPaymentAnalysis,
   calculateBillRowMetrics,
   calculateMonthSummary,
   copyMonthForward,
   DEFAULT_ADMIN_CASH_USED,
   DEFAULT_ADMIN_MBF,
   getBillIdentityKey,
+  isBillPaymentComplete,
   shouldDefaultHidden,
   sortBillsByDueDate,
+  type PaymentAnalysis,
 } from '../../utils/billMath.ts';
 import {
   addMonthsYM,
@@ -57,11 +60,12 @@ import { BalanceAnalyticsModal, IndividualBillHistoryModal } from './BillChartsM
 interface CurrencyCellInputProps {
   value: number | undefined | null;
   onChange: (nextValue: number) => void;
+  onCommit?: (finalValue: number) => void;
   className?: string;
   ariaLabel?: string;
 }
 
-const CurrencyCellInput: React.FC<CurrencyCellInputProps> = ({ value, onChange, className = '', ariaLabel }) => {
+const CurrencyCellInput: React.FC<CurrencyCellInputProps> = ({ value, onChange, onCommit, className = '', ariaLabel }) => {
   const numVal = toNum(value);
   const [focused, setFocused] = useState(false);
   const [text, setText] = useState('');
@@ -100,11 +104,15 @@ const CurrencyCellInput: React.FC<CurrencyCellInputProps> = ({ value, onChange, 
         const cleaned = text.replace(/[$,\s]/g, '').trim();
         if (cleaned === '') {
           onChange(0);
+          onCommit?.(0);
           return;
         }
         const parsed = parseText(text);
         if (parsed !== null) {
           onChange(parsed);
+          onCommit?.(parsed);
+        } else {
+          onCommit?.(numVal);
         }
       }}
       onKeyDown={(e) => {
@@ -178,6 +186,8 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
 
   // Chart & Add Bill modals
   const [historyBill, setHistoryBill] = useState<BillRecord | null>(null);
+  const [paymentAnalysisModal, setPaymentAnalysisModal] = useState<PaymentAnalysis | null>(null);
+  const lastAnalyzedSigRef = useRef<Record<string, string>>({});
   const [analyticsTab, setAnalyticsTab] = useState<'progress' | 'cards' | 'simulation' | 'records' | null>(null);
   const [dueSummaryOpen, setDueSummaryOpen] = useState(false);
   const [addBillOpen, setAddBillOpen] = useState(false);
@@ -207,6 +217,13 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
     if (monthChanged) {
       setMobileIdx(0);
       setSelectedBillId(null);
+      const sigMap: Record<string, string> = {};
+      for (const b of currentMonthData.bills || []) {
+        if (isBillPaymentComplete(b)) {
+          sigMap[b.id] = `${toNum(b.paidAmount)}|${String(b.transactionNumber || '').trim()}|${String(b.paidDate || '').trim()}|${b.status}`;
+        }
+      }
+      lastAnalyzedSigRef.current = sigMap;
     }
   }, [currentMonthData]);
 
@@ -294,7 +311,25 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
     setDirty(true);
   };
 
-  const updateBillField = (billId: string, patch: Partial<BillRecord>) => {
+  const getPaymentSig = (b: BillRecord) =>
+    `${toNum(b.paidAmount)}|${String(b.transactionNumber || '').trim()}|${String(b.paidDate || '').trim()}|${b.status}`;
+
+  const maybeOpenPaymentAnalysis = (updatedBill: BillRecord) => {
+    if (!isBillPaymentComplete(updatedBill)) return;
+    const sig = getPaymentSig(updatedBill);
+    if (lastAnalyzedSigRef.current[updatedBill.id] === sig) return;
+    lastAnalyzedSigRef.current[updatedBill.id] = sig;
+    setPaymentAnalysisModal(buildPaymentAnalysis(updatedBill));
+  };
+
+  const updateBillField = (
+    billId: string,
+    patch: Partial<BillRecord>,
+    options?: { triggerAnalysisIfComplete?: boolean }
+  ) => {
+    const currentBill = draftMonthRef.current?.bills.find((b) => b.id === billId);
+    const precomputed = currentBill ? applyBillFieldPatch(currentBill, patch) : null;
+
     setDraftMonth((prev) => {
       if (!prev) return prev;
       return {
@@ -303,6 +338,16 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
       };
     });
     markDirty();
+    if (options?.triggerAnalysisIfComplete && precomputed) {
+      maybeOpenPaymentAnalysis(precomputed);
+    }
+  };
+
+  const checkBillAnalysisOnCommit = (billId: string) => {
+    const latest = draftMonthRef.current?.bills.find((b) => b.id === billId);
+    if (latest) {
+      maybeOpenPaymentAnalysis(latest);
+    }
   };
 
   const buildAuditEntries = (draft: MonthlyBudget | null = draftMonth): BillAuditEntry[] => {
@@ -602,6 +647,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     ariaLabel={`${bill.name} Paid Amount`}
                     value={bill.paidAmount ?? 0}
                     onChange={(val) => updateBillField(bill.id, { paidAmount: val })}
+                    onCommit={(val) => updateBillField(bill.id, { paidAmount: val }, { triggerAnalysisIfComplete: true })}
                     className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right dark:border-slate-700 dark:bg-slate-800"
                   />
                 </td>
@@ -610,7 +656,9 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     <select
                       aria-label={`${bill.name} Status`}
                       value={bill.status}
-                      onChange={(e) => updateBillField(bill.id, { status: e.target.value })}
+                      onChange={(e) =>
+                        updateBillField(bill.id, { status: e.target.value }, { triggerAnalysisIfComplete: true })
+                      }
                       className={`rounded border px-1 py-0 text-[10.5px] font-semibold ${
                         bill.status === 'Paid'
                           ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
@@ -640,7 +688,9 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     type="date"
                     aria-label={`${bill.name} Paid Date`}
                     value={bill.paidDate || ''}
-                    onChange={(e) => updateBillField(bill.id, { paidDate: e.target.value })}
+                    onChange={(e) =>
+                      updateBillField(bill.id, { paidDate: e.target.value }, { triggerAnalysisIfComplete: true })
+                    }
                     className="w-[104px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-0.5 py-0 dark:border-slate-700 dark:bg-slate-800"
                   />
                 </td>
@@ -649,24 +699,40 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     aria-label={`${bill.name} Transaction Number`}
                     value={bill.transactionNumber || ''}
                     onChange={(e) => updateBillField(bill.id, { transactionNumber: e.target.value })}
+                    onBlur={() => checkBillAnalysisOnCommit(bill.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur();
+                    }}
                     placeholder="Trans #"
                     className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 dark:border-slate-700 dark:bg-slate-800"
                   />
                 </td>
                 <td>
-                  <input
-                    aria-label={`${bill.name} Notes`}
-                    value={bill.notes || ''}
-                    onChange={(e) => updateBillField(bill.id, { notes: e.target.value })}
-                    placeholder="Notes..."
-                    className={`w-32 rounded border px-1 py-0 ${
-                      bill.notes === 'Good Payment'
-                        ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                        : bill.notes === 'Pay More'
-                        ? 'border-amber-300 bg-amber-50 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
-                        : 'border-[#e3dfd4] bg-transparent hover:border-[#dcd8ce] focus:border-[#1f7a4c] dark:border-slate-700'
-                    }`}
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      aria-label={`${bill.name} Notes`}
+                      value={bill.notes || ''}
+                      onChange={(e) => updateBillField(bill.id, { notes: e.target.value })}
+                      placeholder="Notes..."
+                      className={`w-28 rounded border px-1 py-0 ${
+                        bill.notes === 'Good Payment'
+                          ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                          : bill.notes === 'Pay More'
+                          ? 'border-amber-300 bg-amber-50 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                          : 'border-[#e3dfd4] bg-transparent hover:border-[#dcd8ce] focus:border-[#1f7a4c] dark:border-slate-700'
+                      }`}
+                    />
+                    {isBillPaymentComplete(bill) && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentAnalysisModal(buildPaymentAnalysis(bill))}
+                        title="View Payment & Interest Analysis"
+                        className="shrink-0 rounded border border-[#dcd8ce] bg-[#efece4] px-1 py-0 text-[10px] font-semibold text-[#1f7a4c] hover:bg-[#ecfdf5] dark:border-slate-700 dark:bg-slate-800 dark:text-emerald-300"
+                      >
+                        Info
+                      </button>
+                    )}
+                  </div>
                 </td>
                 <td className="text-right">
                   <CurrencyCellInput
@@ -1257,6 +1323,9 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                               ariaLabel="Mobile Paid Amount"
                               value={currentMobileBill.paidAmount}
                               onChange={(val) => updateBillField(currentMobileBill.id, { paidAmount: val })}
+                              onCommit={(val) =>
+                                updateBillField(currentMobileBill.id, { paidAmount: val }, { triggerAnalysisIfComplete: true })
+                              }
                               className="mt-0.5 w-full rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 text-sm font-bold tabular-nums dark:border-slate-700 dark:bg-slate-900"
                             />
                           </div>
@@ -1284,7 +1353,13 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                             </div>
                             <select
                               value={currentMobileBill.status}
-                              onChange={(e) => updateBillField(currentMobileBill.id, { status: e.target.value })}
+                              onChange={(e) =>
+                                updateBillField(
+                                  currentMobileBill.id,
+                                  { status: e.target.value },
+                                  { triggerAnalysisIfComplete: true }
+                                )
+                              }
                               className="mt-0.5 w-full rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 text-sm font-semibold dark:border-slate-700 dark:bg-slate-900"
                             >
                               <option value="Unpaid">Unpaid</option>
@@ -1307,7 +1382,13 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                             <input
                               type="date"
                               value={currentMobileBill.paidDate || ''}
-                              onChange={(e) => updateBillField(currentMobileBill.id, { paidDate: e.target.value })}
+                              onChange={(e) =>
+                                updateBillField(
+                                  currentMobileBill.id,
+                                  { paidDate: e.target.value },
+                                  { triggerAnalysisIfComplete: true }
+                                )
+                              }
                               className="mt-0.5 w-full rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
                             />
                           </div>
@@ -1327,6 +1408,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                               onChange={(e) =>
                                 updateBillField(currentMobileBill.id, { transactionNumber: e.target.value })
                               }
+                              onBlur={() => checkBillAnalysisOnCommit(currentMobileBill.id)}
                               placeholder="Trans #"
                               className="mt-0.5 w-full rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
                             />
@@ -1345,11 +1427,15 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                           <button
                             type="button"
                             onClick={() =>
-                              updateBillField(currentMobileBill.id, {
-                                status: 'Paid',
-                                paidDate: currentMobileBill.paidDate || todayNY,
-                                paidAmount: currentMobileBill.paidAmount || currentMobileBill.amount,
-                              })
+                              updateBillField(
+                                currentMobileBill.id,
+                                {
+                                  status: 'Paid',
+                                  paidDate: currentMobileBill.paidDate || todayNY,
+                                  paidAmount: currentMobileBill.paidAmount || currentMobileBill.amount,
+                                },
+                                { triggerAnalysisIfComplete: true }
+                              )
                             }
                             className="touch-target flex-1 rounded-xl bg-emerald-700 px-3 py-2 text-xs font-semibold text-white"
                           >
@@ -1643,6 +1729,85 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
           await saveMonth(next, [], 'Applied balance simulation');
         }}
       />
+
+      {/* Payment Analysis Dialog (shown automatically once Paid $, Trans #, Paid Dt, and Paid status are complete) */}
+      <Modal
+        open={Boolean(paymentAnalysisModal)}
+        onClose={() => setPaymentAnalysisModal(null)}
+        title={paymentAnalysisModal?.title || 'Payment Recorded'}
+        subtitle="Post-payment balance & interest impact analysis"
+        size="md"
+      >
+        {paymentAnalysisModal && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[#e3dfd4] bg-[#efece4] p-4 text-sm leading-relaxed text-[#1a1917] dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-100">
+              {paymentAnalysisModal.narrative}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
+              <div className="rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-2.5 dark:border-slate-700 dark:bg-slate-900">
+                <div className="text-[10.5px] text-[#6b675e]">Payment Made</div>
+                <div className="text-sm font-bold tabular-nums">{formatUSD(paymentAnalysisModal.paidAmount)}</div>
+              </div>
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-900/60 dark:bg-amber-950/30">
+                <div className="text-[10.5px] text-amber-800 dark:text-amber-300">
+                  Est. Interest ({paymentAnalysisModal.interestPercentOfPayment}%)
+                </div>
+                <div className="text-sm font-bold tabular-nums text-amber-900 dark:text-amber-200">
+                  {formatUSD(paymentAnalysisModal.interestAmount)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                <div className="text-[10.5px] text-emerald-700 dark:text-emerald-300">
+                  Principal ({paymentAnalysisModal.principalPercentOfPayment}%)
+                </div>
+                <div className="text-sm font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
+                  {formatUSD(paymentAnalysisModal.principalAmount)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-2.5 dark:border-slate-700 dark:bg-slate-900">
+                <div className="text-[10.5px] text-[#6b675e]">New Balance</div>
+                <div className="text-sm font-bold tabular-nums">{formatUSD(paymentAnalysisModal.newBalance)}</div>
+              </div>
+            </div>
+
+            {paymentAnalysisModal.paidAmount > 0 && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-medium text-[#6b675e]">
+                  <span>Principal Reduction ({paymentAnalysisModal.principalPercentOfPayment}%)</span>
+                  <span>Interest ({paymentAnalysisModal.interestPercentOfPayment}%)</span>
+                </div>
+                <div className="flex h-3 w-full overflow-hidden rounded-full bg-amber-200 dark:bg-amber-900/40">
+                  <div
+                    className="bg-[#1f7a4c] transition-all"
+                    style={{ width: `${paymentAnalysisModal.principalPercentOfPayment}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  updateBillField(paymentAnalysisModal.billId, { notes: paymentAnalysisModal.narrative });
+                  setPaymentAnalysisModal(null);
+                }}
+                className="touch-target rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3.5 py-2 text-xs font-semibold hover:bg-[#efece4] dark:border-slate-700 dark:bg-slate-800"
+              >
+                Save Full Analysis to Notes
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentAnalysisModal(null)}
+                className="touch-target rounded-xl bg-[#1f7a4c] px-5 py-2 text-xs font-semibold text-white hover:bg-[#17613b]"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </section>
   );
 };

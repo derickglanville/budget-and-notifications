@@ -4,9 +4,11 @@ import {
   applyBillFieldPatch,
   applyRecurringObligationsForMonth,
   buildIndexedBalanceSeries,
+  buildPaymentAnalysis,
   calculateBillRowMetrics,
   calculateMonthSummary,
   copyMonthForward,
+  isBillPaymentComplete,
   shouldDefaultHidden,
   sortBillsByDueDate,
 } from '../src/utils/billMath.ts';
@@ -384,4 +386,47 @@ test('sortBillsByDueDate orders chronologically and applyBillFieldPatch updates 
   assert.equal(good.currentBalance, 4797.3);
   assert.equal(calculateBillRowMetrics(good, 'previous').diff, -108.7);
   assert.equal(good.notes, 'Good Payment');
+});
+
+test('isBillPaymentComplete and buildPaymentAnalysis compute exact principal, interest %, and balance reduction', () => {
+  const bestBuy = {
+    id: 'bb',
+    name: 'Best Buy',
+    type: 'Credit Card',
+    apr: '28.99',
+    amount: 100,
+    previousBalance: 2281.77,
+    currentBalance: 2281.77,
+    proposedAmount: 0,
+    creditLimit: 5000,
+    paidAmount: 0,
+    transactionNumber: '',
+    due: '2026-12-20',
+    paidDate: '',
+    status: 'Unpaid',
+    statusTracksPaidDate: true,
+    notes: '',
+    specialNote: '',
+    observation: '',
+    hidden: false,
+  };
+
+  let step1 = applyBillFieldPatch(bestBuy, { paidAmount: 150 });
+  assert.equal(isBillPaymentComplete(step1), false);
+  let step2 = applyBillFieldPatch(step1, { transactionNumber: 'TX-8821' });
+  assert.equal(isBillPaymentComplete(step2), false);
+  let step3 = applyBillFieldPatch(step2, { paidDate: '2026-12-16' });
+  assert.equal(isBillPaymentComplete(step3), true);
+
+  const analysis = buildPaymentAnalysis(step3);
+  assert.equal(analysis.title, 'Payment recorded for Best Buy.');
+  assert.equal(analysis.interestAmount, 55.12);
+  assert.equal(analysis.interestPercentOfPayment, 37);
+  assert.equal(analysis.principalAmount, 94.88);
+  assert.equal(analysis.newBalance, 2186.89);
+  assert.equal(analysis.balanceReduced, 94.88);
+  assert.equal(analysis.meetsTarget, true);
+  assert.ok(analysis.narrative.includes('an estimated $55.12 (37%) covers interest at 28.99% APR, leaving $94.88 to reduce principal.'));
+  assert.ok(analysis.narrative.includes('Balance: $2,281.77 to $2,186.89 ($94.88 reduced).'));
+  assert.ok(analysis.narrative.includes('This payment meets or exceeds that target.'));
 });

@@ -526,3 +526,127 @@ export function applyBillFieldPatch(bill: BillRecord, patch: Partial<BillRecord>
 
   return next;
 }
+
+export function isBillPaymentComplete(bill: BillRecord): boolean {
+  const paidAmt = toNum(bill.paidAmount);
+  const hasTrans = Boolean(String(bill.transactionNumber || '').trim());
+  const hasPaidDate = Boolean(String(bill.paidDate || '').trim());
+  const isPaidStatus = bill.status === 'Paid' || bill.status === 'Paid Off';
+  return paidAmt > 0 && hasTrans && hasPaidDate && isPaidStatus;
+}
+
+export interface PaymentAnalysis {
+  billId: string;
+  billName: string;
+  title: string;
+  paidAmount: number;
+  apr: number;
+  interestAmount: number;
+  interestPercentOfPayment: number;
+  principalAmount: number;
+  principalPercentOfPayment: number;
+  previousBalance: number;
+  newBalance: number;
+  balanceReduced: number;
+  recommendedAmount: number;
+  meetsTarget: boolean;
+  extraToBeatInterest: number;
+  totalToBeatInterest: number;
+  shortfallToTarget: number;
+  narrative: string;
+}
+
+function fmtMoney(val: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(val);
+}
+
+/**
+ * Generates post-payment balance & interest reduction analysis matching the
+ * household financial rules and dialog narrative.
+ */
+export function buildPaymentAnalysis(bill: BillRecord): PaymentAnalysis {
+  const metrics = calculateBillRowMetrics(bill, 'previous');
+  const paidAmount = round2(Math.max(0, toNum(bill.paidAmount)));
+  const prevBal = round2(Math.max(0, toNum(bill.previousBalance)));
+  const newBal = round2(Math.max(0, toNum(bill.currentBalance)));
+  const apr = metrics.apr;
+  const interestAmount = round2(metrics.interestAllocatedFromPayment);
+  const principalAmount = round2(Math.max(0, paidAmount - interestAmount));
+  const interestPercentOfPayment = paidAmount > 0 ? Math.round((interestAmount / paidAmount) * 100) : 0;
+  const principalPercentOfPayment = paidAmount > 0 ? Math.max(0, 100 - interestPercentOfPayment) : 0;
+  const balanceReduced = round2(Math.max(0, prevBal - newBal));
+
+  // Recommended payment target: cover interest + meaningful principal (>= 2.58% of balance or due amount)
+  const calcTarget =
+    metrics.isRevolving && prevBal > 0
+      ? round2(Math.max(toNum(bill.amount), metrics.effectiveInterest + prevBal * 0.025785))
+      : round2(metrics.recommendedAmount);
+  const recommendedAmount =
+    bill.recommendedAmount && bill.recommendedAmount > 0 ? round2(bill.recommendedAmount) : calcTarget;
+
+  const meetsTarget = paidAmount >= recommendedAmount && recommendedAmount > 0;
+  const shortfallToTarget = round2(Math.max(0, recommendedAmount - paidAmount));
+  const extraToBeatInterest =
+    metrics.effectiveInterest > 0 && paidAmount <= metrics.effectiveInterest
+      ? round2(metrics.effectiveInterest - paidAmount + 0.01)
+      : 0;
+  const totalToBeatInterest = extraToBeatInterest > 0 ? round2(paidAmount + extraToBeatInterest) : 0;
+
+  const aprText = apr > 0 ? `${apr}%` : '0%';
+  const parts: string[] = [];
+  if (paidAmount > 0) {
+    parts.push(
+      `This bill is paid. Of the ${fmtMoney(paidAmount)} payment, an estimated ${fmtMoney(interestAmount)} (${interestPercentOfPayment}%) covers interest at ${aprText} APR, leaving ${fmtMoney(principalAmount)} to reduce principal.`
+    );
+  } else {
+    parts.push(
+      `This bill is paid. The $0.00 payment covers no principal at ${aprText} APR; the balance remains ${fmtMoney(newBal)}.`
+    );
+  }
+
+  parts.push(
+    `Balance: ${fmtMoney(prevBal)} to ${fmtMoney(newBal)} (${fmtMoney(balanceReduced)} reduced).`
+  );
+
+  if (extraToBeatInterest > 0) {
+    parts.push(
+      `Pay ${fmtMoney(extraToBeatInterest)} more (total ${fmtMoney(totalToBeatInterest)}) for more of the payment to reduce principal than to cover interest.`
+    );
+  }
+
+  if (recommendedAmount > 0) {
+    if (meetsTarget) {
+      parts.push(`Recommended payment: ${fmtMoney(recommendedAmount)}. This payment meets or exceeds that target.`);
+    } else {
+      parts.push(
+        `Recommended payment: ${fmtMoney(recommendedAmount)} (${fmtMoney(shortfallToTarget)} more than paid). If the full target is not possible, any extra directed to this bill still reduces principal sooner.`
+      );
+    }
+  }
+
+  return {
+    billId: bill.id,
+    billName: bill.name,
+    title: `Payment recorded for ${bill.name}.`,
+    paidAmount,
+    apr,
+    interestAmount,
+    interestPercentOfPayment,
+    principalAmount,
+    principalPercentOfPayment,
+    previousBalance: prevBal,
+    newBalance: newBal,
+    balanceReduced,
+    recommendedAmount,
+    meetsTarget,
+    extraToBeatInterest,
+    totalToBeatInterest,
+    shortfallToTarget,
+    narrative: parts.join(' '),
+  };
+}
