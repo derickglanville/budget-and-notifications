@@ -999,6 +999,7 @@ export const BalanceAnalyticsModal: React.FC<{
   const [latestDetailOpen, setLatestDetailOpen] = useState(false);
   const [hoverMonth, setHoverMonth] = useState<string | null>(null);
   const [focusedSeriesKey, setFocusedSeriesKey] = useState<string | null>(null);
+  const [seriesGroup, setSeriesGroup] = useState<'top8' | 'next8' | 'all'>('top8');
 
   // 2-Year Payoff Strategy Planner state
   const [strategyMode, setStrategyMode] = useState<PayoffStrategyMode>('avalanche');
@@ -1076,6 +1077,46 @@ export const BalanceAnalyticsModal: React.FC<{
     const netDelta = round2(rows.reduce((s, r) => s + r.delta, 0));
     return { prevYM, currYM, rows: rows.sort((a, b) => a.delta - b.delta), netDelta };
   }, [mergedMonths, excludeTF, excludeYorktown, monthsAsc]);
+
+  const plottedSeries = useMemo(() => {
+    if (seriesGroup === 'next8') return indexedSeries.slice(8, 16);
+    if (seriesGroup === 'all') return indexedSeries;
+    return indexedSeries.slice(0, 8);
+  }, [indexedSeries, seriesGroup]);
+
+  const billCoverageSummary = useMemo(() => {
+    const plottedKeys = new Set(plottedSeries.map((s) => s.key));
+    const indexedKeys = new Set(indexedSeries.map((s) => s.key));
+    const otherActive = indexedSeries.filter((s) => !plottedKeys.has(s.key));
+    const excludedMap = new Map<string, { name: string; reason: string }>();
+    const zeroMap = new Map<string, { name: string; type: string }>();
+
+    for (const ym of monthsAsc) {
+      for (const bill of mergedMonths[ym]?.bills || []) {
+        const key = getBillIdentityKey(bill);
+        if (indexedKeys.has(key)) continue;
+        const nameL = bill.name.trim().toLowerCase();
+        if (excludeTF && nameL.includes('third federal')) {
+          excludedMap.set(key, { name: bill.name, reason: 'Excluded by "Exclude Third Federal" toggle' });
+        } else if (excludeYorktown && (nameL.includes('yorktown') || bill.type === 'Taxes')) {
+          excludedMap.set(key, { name: bill.name, reason: 'Excluded by "Exclude Yorktown Taxes" toggle' });
+        } else if (!zeroMap.has(key)) {
+          zeroMap.set(key, { name: bill.name, type: bill.type });
+        }
+      }
+    }
+
+    return {
+      otherActive,
+      excludedBills: Array.from(excludedMap.values()),
+      zeroBalanceBills: Array.from(zeroMap.values()),
+    };
+  }, [excludeTF, excludeYorktown, indexedSeries, mergedMonths, monthsAsc, plottedSeries]);
+
+  const focusedBillSeries = useMemo(
+    () => (focusedSeriesKey ? indexedSeries.find((s) => s.key === focusedSeriesKey) || null : null),
+    [focusedSeriesKey, indexedSeries]
+  );
 
   // Credit Cards Comparison (Card Finder - including hidden cards in overall totals)
   const cardComparison = useMemo(() => {
@@ -1329,8 +1370,35 @@ export const BalanceAnalyticsModal: React.FC<{
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="font-semibold text-[#4a463f] dark:text-slate-200">
-                      Top 8 Indexed Balance Lines (100 = Start)
+                      Showing {plottedSeries.length} of {indexedSeries.length} Indexed Bills (100 = Start)
                     </span>
+                    <div className="flex rounded-lg bg-[#edeae2] p-0.5 text-[10px] dark:bg-slate-800">
+                      {([
+                        { id: 'top8', label: `Bills 1–${Math.min(8, indexedSeries.length)}` },
+                        ...(indexedSeries.length > 8
+                          ? [{ id: 'next8' as const, label: `Bills 9–${Math.min(16, indexedSeries.length)}` }]
+                          : []),
+                        ...(indexedSeries.length > 8
+                          ? [{ id: 'all' as const, label: `All ${indexedSeries.length}` }]
+                          : []),
+                      ] as const).map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() => {
+                            setFocusedSeriesKey(null);
+                            setSeriesGroup(g.id);
+                          }}
+                          className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                            seriesGroup === g.id
+                              ? 'bg-[#1f7a4c] text-white'
+                              : 'text-[#5c5953] hover:text-[#1a1917] dark:text-slate-300 dark:hover:text-white'
+                          }`}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
                     {portfolioAnalytics.latestWeightedApr !== null && (
                       <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
                         <span className="inline-block h-0.5 w-4 bg-amber-400" />
@@ -1436,8 +1504,8 @@ export const BalanceAnalyticsModal: React.FC<{
                     />
                   )}
 
-                  {/* Top 8 bill index curves */}
-                  {indexedSeries.slice(0, 8).map((ser, sIdx) => {
+                  {/* Active plotted bill index curves */}
+                  {plottedSeries.map((ser, sIdx) => {
                     const color = VIVID_SERIES_COLORS[sIdx % VIVID_SERIES_COLORS.length];
                     const coords = ser.points
                       .filter((p) => p.index !== null)
@@ -1575,7 +1643,7 @@ export const BalanceAnalyticsModal: React.FC<{
                       color: string;
                     }[] = [];
 
-                    indexedSeries.slice(0, 8).forEach((ser, sIdx) => {
+                    plottedSeries.forEach((ser, sIdx) => {
                       const valid = ser.points.filter((p) => p.index !== null);
                       if (valid.length < 2) return;
                       const lastPt = valid[valid.length - 1];
@@ -1635,7 +1703,10 @@ export const BalanceAnalyticsModal: React.FC<{
                       });
                     }
 
-                    const resolved = resolveEndLabelPositions(endLabels, 20, PAD_T - 2, PAD_T + PLOT_H + 4);
+                    const isDense = endLabels.length > 11;
+                    const pillH = isDense ? 13 : 17;
+                    const gap = isDense ? Math.max(12, Math.floor((PLOT_H + 14) / endLabels.length)) : 20;
+                    const resolved = resolveEndLabelPositions(endLabels, gap, PAD_T - 4, PAD_T + PLOT_H + 8);
                     const badgeX = W - 134;
                     return endLabels.map((item) => {
                       const labelY = resolved.get(item.id) ?? item.idealY;
@@ -1663,20 +1734,20 @@ export const BalanceAnalyticsModal: React.FC<{
                           />
                           <rect
                             x={badgeX}
-                            y={labelY - 8.5}
+                            y={labelY - pillH / 2}
                             width="126"
-                            height="17"
-                            rx="5"
+                            height={pillH}
+                            rx={isDense ? 3.5 : 5}
                             fill="#0f172a"
                             fillOpacity="0.94"
                             stroke={item.color}
                             strokeWidth={isActive ? 1.8 : 1.1}
                           />
-                          <circle cx={badgeX + 9} cy={labelY} r="3" fill={item.color} />
+                          <circle cx={badgeX + 9} cy={labelY} r={isDense ? 2.4 : 3} fill={item.color} />
                           <text
                             x={badgeX + 16}
-                            y={labelY + 3.2}
-                            fontSize="9.5"
+                            y={labelY + (isDense ? 2.8 : 3.2)}
+                            fontSize={isDense ? '8.5' : '9.5'}
                             fontWeight="800"
                             fill={item.color}
                           >
@@ -1684,9 +1755,9 @@ export const BalanceAnalyticsModal: React.FC<{
                           </text>
                           <text
                             x={badgeX + 120}
-                            y={labelY + 3.2}
+                            y={labelY + (isDense ? 2.8 : 3.2)}
                             textAnchor="end"
-                            fontSize="9.5"
+                            fontSize={isDense ? '8.5' : '9.5'}
                             fontWeight="700"
                             fill="#f8fafc"
                             className="tabular-nums"
@@ -1700,7 +1771,7 @@ export const BalanceAnalyticsModal: React.FC<{
                 </svg>
 
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {indexedSeries.slice(0, 8).map((ser, sIdx) => {
+                  {plottedSeries.map((ser, sIdx) => {
                     const color = VIVID_SERIES_COLORS[sIdx % VIVID_SERIES_COLORS.length];
                     const hoverPt = activeHoverMonth ? ser.points.find((p) => p.month === activeHoverMonth) : null;
                     const isFocused = focusedSeriesKey === ser.key;
@@ -1726,6 +1797,136 @@ export const BalanceAnalyticsModal: React.FC<{
                       </button>
                     );
                   })}
+                  {portfolioAnalytics.latestWeightedApr !== null && (
+                    <button
+                      type="button"
+                      onMouseEnter={() => setFocusedSeriesKey('__apr__')}
+                      onMouseLeave={() => setFocusedSeriesKey(null)}
+                      onClick={() => setFocusedSeriesKey((cur) => (cur === '__apr__' ? null : '__apr__'))}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                        focusedSeriesKey === '__apr__'
+                          ? 'border-amber-400 bg-amber-500/15'
+                          : 'border-[#e3dfd4] bg-[#faf8f4]/80 dark:border-slate-700 dark:bg-slate-800/70'
+                      }`}
+                    >
+                      <span className="h-2.5 w-2.5 rounded-full bg-amber-400 shadow-[0_0_6px_#fbbf24]" />
+                      <span className="font-bold text-amber-400">APR</span>
+                      <span className="font-semibold">Weighted Avg APR</span>
+                      <span className="tabular-nums text-[#6b675e] dark:text-slate-400">
+                        {(activeHoverApr ?? portfolioAnalytics.latestWeightedApr).toFixed(2)}%
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Rich Interactive Hover Meaning Explainer */}
+                <div className="mt-3 rounded-xl border border-[#dcd8ce] bg-[#faf8f4]/90 p-3 text-xs dark:border-slate-700 dark:bg-slate-900/80">
+                  {focusedBillSeries ? (() => {
+                    const firstPt = focusedBillSeries.points.find((p) => p.balance > 0) || focusedBillSeries.points[0];
+                    const activePt =
+                      (activeHoverMonth && focusedBillSeries.points.find((p) => p.month === activeHoverMonth)) ||
+                      focusedBillSeries.points[focusedBillSeries.points.length - 1];
+                    const activeIdx = activePt?.index ?? focusedBillSeries.latestIndex ?? 100;
+                    const activeBal = activePt?.balance ?? focusedBillSeries.latestBalance;
+                    const deltaBal = round2(activeBal - focusedBillSeries.baselineBalance);
+                    const deltaPct = round2(activeIdx - 100);
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-bold text-[#1a1917] dark:text-white">
+                            {formatBillTicker(focusedBillSeries.name)} · {focusedBillSeries.name}{' '}
+                            <span className="ml-1 font-normal text-[#6b675e] dark:text-slate-400">
+                              ({focusedBillSeries.type})
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 font-semibold tabular-nums">
+                            <span className="rounded bg-[#edeae2] px-2 py-0.5 dark:bg-slate-800">
+                              Start ({firstPt?.month}): {formatUSD(focusedBillSeries.baselineBalance)} = Idx 100
+                            </span>
+                            <span
+                              className={`rounded px-2 py-0.5 ${
+                                deltaPct <= 0
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                              }`}
+                            >
+                              {activePt?.month}: {formatUSD(activeBal)} · Idx {activeIdx.toFixed(2)} (
+                              {deltaPct > 0 ? `+${deltaPct.toFixed(2)}%` : `${deltaPct.toFixed(2)}%`} /{' '}
+                              {deltaBal > 0 ? `+${formatUSD(deltaBal)}` : formatUSD(deltaBal)})
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-[#5c5953] dark:text-slate-300">
+                          <strong>What {formatBillTicker(focusedBillSeries.name)} Idx {activeIdx.toFixed(2)} means:</strong>{' '}
+                          This bill started the window at <strong>{formatUSD(focusedBillSeries.baselineBalance)}</strong> (normalized to <strong>Index 100</strong>).{' '}
+                          {deltaPct < 0
+                            ? `At ${activePt?.month}, your balance is ${formatUSD(activeBal)} — meaning you have reduced this balance by ${Math.abs(deltaPct).toFixed(2)}% (${formatUSD(Math.abs(deltaBal))}).`
+                            : deltaPct > 0
+                            ? `At ${activePt?.month}, your balance is ${formatUSD(activeBal)} — meaning it is ${deltaPct.toFixed(2)}% (${formatUSD(deltaBal)}) higher than its ${firstPt?.month} starting balance.`
+                            : `At ${activePt?.month}, the balance is unchanged at ${formatUSD(activeBal)}.`}
+                          {activeIdx > 140
+                            ? ' (Note: The plotted line visually caps at the 140 ceiling so downward payoff curves stay readable; the true index is shown in the pill.)'
+                            : ''}
+                        </p>
+                      </div>
+                    );
+                  })() : focusedSeriesKey === '__apr__' ? (
+                    <div className="space-y-1">
+                      <div className="font-bold text-amber-600 dark:text-amber-300">
+                        APR · Portfolio Balance-Weighted Average Interest Rate ({(activeHoverApr ?? portfolioAnalytics.latestWeightedApr ?? 0).toFixed(2)}%)
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[#5c5953] dark:text-slate-300">
+                        Weighted by each included bill&apos;s dollar balance (<code>sum(Balance × APR) / sum(Balance)</code>), plotted on the right yellow <strong>%</strong> axis. Paying down higher-APR cards faster bends this curve downward over time.
+                      </p>
+                    </div>
+                  ) : focusedSeriesKey === '__path__' ? (
+                    <div className="space-y-1">
+                      <div className="font-bold text-cyan-600 dark:text-cyan-300">
+                        ZERO · Combined ≤ 2-Year Path to $0 ({portfolioAnalytics.portfolioZeroPath.payoffMonths} months)
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[#5c5953] dark:text-slate-300">
+                        Projects when all included debt accounts reach <strong>Index 0 ($0.00 balance)</strong> together at current payments. Open the <strong>2-Year Payoff Strategy</strong> tab to prioritize targets while keeping others on minimums.
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                      <strong>Tip:</strong> Hover or click any stock ticker pill on the right (<code>BOA</code>, <code>GSKY</code>, <code>APR</code>) or any chip above to highlight its curve and see a plain-English explanation of its baseline <code>$</code>, index value, and change.
+                    </p>
+                  )}
+                </div>
+
+                {/* Why only these bills are shown & what happens to the rest */}
+                <div className="mt-3 rounded-xl border border-[#e3dfd4] bg-[#efece4]/70 p-3 text-[11px] leading-relaxed text-[#5c5953] dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300">
+                  <div className="font-bold text-[#1a1917] dark:text-white">
+                    Why only these {plottedSeries.length} bills are plotted &amp; what happens to the other bills:
+                  </div>
+                  <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                    <li>
+                      <strong>Why these {plottedSeries.length}:</strong> To keep the chart readable without 18 overlapping lines, <em>Bills 1–8</em> plots the first 8 active debt accounts that have a positive starting balance in this window. Use the selector above (<em>Bills 9–16</em> or <em>All {indexedSeries.length}</em>) to graph the rest.
+                    </li>
+                    {billCoverageSummary.otherActive.length > 0 && (
+                      <li>
+                        <strong>Other {billCoverageSummary.otherActive.length} active bills not plotted in this slice:</strong>{' '}
+                        {billCoverageSummary.otherActive.map((s) => `${s.name} (Idx ${s.latestIndex ?? '—'})`).join(', ')}.{' '}
+                        <em>What happens to them:</em> They are <strong>still fully counted</strong> in{' '}
+                        <strong>Weighted APR ({portfolioAnalytics.latestWeightedApr?.toFixed(2) ?? '—'}%)</strong>,{' '}
+                        <strong>Ranked Changes</strong>, <strong>Card Finder</strong>, and the{' '}
+                        <strong>2-Year Payoff Strategy</strong> tab.
+                      </li>
+                    )}
+                    {billCoverageSummary.excludedBills.length > 0 && (
+                      <li>
+                        <strong>Excluded by checkboxes ({billCoverageSummary.excludedBills.length}):</strong>{' '}
+                        {billCoverageSummary.excludedBills.map((b) => `${b.name} (${b.reason})`).join('; ')}. Uncheck the boxes at the top right to include them in the chart and totals.
+                      </li>
+                    )}
+                    {billCoverageSummary.zeroBalanceBills.length > 0 && (
+                      <li>
+                        <strong>$0 balance across this window ({billCoverageSummary.zeroBalanceBills.length}):</strong>{' '}
+                        {billCoverageSummary.zeroBalanceBills.map((b) => b.name).join(', ')}. Utilities and already paid-off accounts remain in Monthly Bills &amp; cash flow calculations, but cannot normalize an Index 100 starting debt curve because their balance is $0.
+                      </li>
+                    )}
+                  </ul>
                 </div>
               </div>
             )}
