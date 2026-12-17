@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  analyzeBillPayoffOptions,
   applyBillFieldPatch,
   applyRecurringObligationsForMonth,
   buildIndexedBalanceSeries,
   buildPaymentAnalysis,
   buildPayoffPathSeries,
   buildPortfolioAnalyticsSeries,
+  buildTwoYearPayoffPlan,
   calculateBillRowMetrics,
   calculateMonthSummary,
   copyMonthForward,
@@ -498,4 +500,66 @@ test('buildPayoffPathSeries and buildPortfolioAnalyticsSeries compute APR and <=
   assert.equal(analytics.portfolioZeroPath.applicable, true);
   assert.equal(analytics.portfolioZeroPath.payoffMonths, 2);
   assert.equal(analytics.portfolioZeroPath.payoffMonth, '2027-02');
+});
+
+test('analyzeBillPayoffOptions and buildTwoYearPayoffPlan recommend 2-year targets and minimum-others order', () => {
+  // Bank of America $6,896.28 @ 21.74% APR, paying $256 ($220 min)
+  const boaOptions = analyzeBillPayoffOptions(
+    {
+      currentBalance: 6896.28,
+      apr: '21.74',
+      amount: 220,
+      paidAmount: 256,
+      proposedAmount: 0,
+    },
+    '2026-12'
+  );
+  const tgt24 = boaOptions.targets.find((t) => t.months === 24);
+  assert.ok(tgt24);
+  assert.equal(tgt24.requiredMonthlyPayment, 356.9);
+  assert.equal(tgt24.extraOverCurrent, 100.9);
+  assert.equal(tgt24.interestSavedVsCurrent, 981.37);
+  assert.equal(tgt24.interestSavedVsMinimum, 1716.88);
+  // Guarantee clicking Plot Path for 24-month target strictly qualifies within 24 months
+  const plotted24 = buildPayoffPathSeries(
+    { currentBalance: 6896.28, apr: '21.74', amount: 220, paidAmount: 256, proposedAmount: tgt24.requiredMonthlyPayment },
+    '2026-12',
+    24
+  );
+  assert.equal(plotted24.applicable, true);
+  assert.equal(plotted24.payoffMonths, 24);
+
+  // Portfolio plan with surplus cash flow paying minimums on all other bills
+  const monthBudget = {
+    month: '2026-12',
+    monthlyBudgetFund: 5000,
+    monthlyCashUsed: 1000,
+    bills: [
+      { id: 'c1', name: 'Amex Centurion', type: 'Credit Card', apr: '28.74', currentBalance: 142, amount: 50, paidAmount: 16 },
+      { id: 'c2', name: 'Lowes', type: 'Merchant Card', apr: '31.99', currentBalance: 1800, amount: 180, paidAmount: 225 },
+      { id: 'c3', name: 'Bank of America', type: 'Credit Card', apr: '21.74', currentBalance: 6896.28, amount: 220, paidAmount: 256 },
+      { id: 'l1', name: 'Third Federal', type: 'Loan', apr: '5.5', currentBalance: 59590.75, amount: 0, paidAmount: 0 },
+    ],
+  };
+
+  const avalanche = buildTwoYearPayoffPlan(monthBudget, {
+    strategy: 'avalanche',
+    extraMonthlyBudget: 500,
+    rollFreedMinimums: true,
+    excludeLowAprLoans: true,
+  });
+  assert.equal(avalanche.allocations[0].name, 'Lowes'); // 31.99% highest APR first
+  assert.equal(avalanche.allocations[1].name, 'Amex Centurion'); // 28.74% next
+  assert.equal(avalanche.billsPaidOffCount, 3);
+  assert.ok(avalanche.freedMonthlyCashAt24 >= 450);
+  assert.ok(avalanche.interestSaved24 > 500);
+
+  const snowball = buildTwoYearPayoffPlan(monthBudget, {
+    strategy: 'snowball',
+    extraMonthlyBudget: 500,
+    rollFreedMinimums: true,
+    excludeLowAprLoans: true,
+  });
+  assert.equal(snowball.allocations[0].name, 'Amex Centurion'); // $142 smallest balance first -> Quick Win
+  assert.equal(snowball.allocations[0].verdict, 'Quick Win (<= 3 mo)');
 });

@@ -25,6 +25,7 @@ import {
   Smartphone,
   Sparkles,
   StickyNote,
+  Target,
   Trash2,
   Undo2,
   Wallet,
@@ -188,7 +189,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
   const [historyBill, setHistoryBill] = useState<BillRecord | null>(null);
   const [paymentAnalysisModal, setPaymentAnalysisModal] = useState<PaymentAnalysis | null>(null);
   const lastAnalyzedSigRef = useRef<Record<string, string>>({});
-  const [analyticsTab, setAnalyticsTab] = useState<'progress' | 'cards' | 'simulation' | 'records' | null>(null);
+  const [analyticsTab, setAnalyticsTab] = useState<'progress' | 'strategy' | 'cards' | 'simulation' | 'records' | null>(null);
   const [dueSummaryOpen, setDueSummaryOpen] = useState(false);
   const [addBillOpen, setAddBillOpen] = useState(false);
   const [newBill, setNewBill] = useState<Partial<BillRecord>>({
@@ -899,6 +900,14 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             >
               <BarChart3 className="h-3.5 w-3.5 text-indigo-600" />
               Balance Charts
+            </button>
+            <button
+              type="button"
+              onClick={() => setAnalyticsTab('strategy')}
+              className="touch-target inline-flex items-center gap-1 rounded-lg bg-[#edeae2] px-2 py-1 text-[11px] font-semibold hover:bg-[#e3dfd4] dark:bg-slate-800 dark:hover:bg-slate-700"
+            >
+              <Target className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+              2-Yr Payoff Plan
             </button>
             <button
               type="button"
@@ -1633,6 +1642,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
         bills={draftMonth.bills}
         initialBill={historyBill}
         currentMonth={draftMonth.month}
+        onOpenStrategyPlanner={() => setAnalyticsTab('strategy')}
       />
 
       <Modal

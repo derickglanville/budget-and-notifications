@@ -977,3 +977,432 @@ export function buildPortfolioAnalyticsSeries(
     },
   };
 }
+
+export interface FixedPaymentSchedule {
+  payoffMonths: number | null;
+  payoffMonth: string | null;
+  totalInterest: number | null;
+  totalPaid: number | null;
+}
+
+/**
+ * Simulates paying a fixed monthly amount until $0 balance (capped at maxMonths).
+ */
+export function simulateFixedPaymentSchedule(
+  balance: number,
+  apr: number,
+  monthlyPayment: number,
+  startMonth: string,
+  maxMonths: number = 360
+): FixedPaymentSchedule {
+  const startBal = round2(Math.max(0, balance));
+  if (startBal <= 0) {
+    return { payoffMonths: 0, payoffMonth: startMonth, totalInterest: 0, totalPaid: 0 };
+  }
+  const pmt = round2(Math.max(0, monthlyPayment));
+  const r = Math.max(0, apr) / 100 / 12;
+  const firstInt = round2(startBal * r);
+  if (pmt <= 0 || pmt <= firstInt) {
+    return { payoffMonths: null, payoffMonth: null, totalInterest: null, totalPaid: null };
+  }
+
+  let bal = startBal;
+  let totalInterest = 0;
+  let totalPaid = 0;
+  for (let m = 1; m <= maxMonths; m++) {
+    const interest = round2(bal * r);
+    totalInterest = round2(totalInterest + interest);
+    if (bal + interest <= pmt) {
+      totalPaid = round2(totalPaid + bal + interest);
+      return {
+        payoffMonths: m,
+        payoffMonth: addMonthsYM(startMonth, m),
+        totalInterest,
+        totalPaid,
+      };
+    }
+    bal = round2(bal + interest - pmt);
+    totalPaid = round2(totalPaid + pmt);
+  }
+  return { payoffMonths: null, payoffMonth: null, totalInterest: null, totalPaid: null };
+}
+
+/**
+ * Exact monthly payment guaranteed to pay off a balance within `targetMonths`.
+ */
+export function computeRequiredPaymentForMonths(
+  balance: number,
+  apr: number,
+  targetMonths: number
+): number {
+  const startBal = round2(Math.max(0, balance));
+  if (startBal <= 0 || targetMonths <= 0) return 0;
+  const r = Math.max(0, apr) / 100 / 12;
+  let pmt =
+    r === 0
+      ? round2(startBal / targetMonths)
+      : round2((startBal * r) / (1 - Math.pow(1 + r, -targetMonths)));
+  // Ensure cent rounding never pushes payoff to targetMonths + 1
+  const check = simulateFixedPaymentSchedule(startBal, apr, pmt, '2026-01', targetMonths);
+  if (check.payoffMonths === null || check.payoffMonths > targetMonths) {
+    pmt = round2(pmt + 0.02);
+  }
+  return pmt;
+}
+
+export interface PayoffTargetOption {
+  months: number;
+  payoffMonth: string;
+  requiredMonthlyPayment: number;
+  extraOverCurrent: number;
+  extraOverMinimum: number;
+  totalInterest: number;
+  interestSavedVsCurrent: number | null;
+  interestSavedVsMinimum: number | null;
+}
+
+export interface BillPayoffOptionsAnalysis {
+  startMonth: string;
+  balance: number;
+  apr: number;
+  monthlyInterest: number;
+  minimumDue: number;
+  currentPayment: number;
+  minimumSchedule: FixedPaymentSchedule;
+  currentSchedule: FixedPaymentSchedule;
+  targets: PayoffTargetOption[];
+}
+
+/**
+ * Breaks down how to pay off an individual bill in <= 24 months (24, 18, 12 month horizons)
+ * alongside total interest and savings vs making minimum or current payments.
+ */
+export function analyzeBillPayoffOptions(
+  bill: Pick<BillRecord, 'currentBalance' | 'apr' | 'amount' | 'paidAmount' | 'proposedAmount'>,
+  startMonth: string
+): BillPayoffOptionsAnalysis {
+  const balance = round2(Math.max(0, toNum(bill.currentBalance)));
+  const apr = Math.max(0, toNum(bill.apr));
+  const monthlyInterest = round2((balance * apr) / 100 / 12);
+  const minimumDue = round2(Math.max(0, toNum(bill.amount)));
+  const proposed = round2(Math.max(0, toNum(bill.proposedAmount)));
+  const paid = round2(Math.max(0, toNum(bill.paidAmount)));
+  const currentPayment = proposed > 0 ? proposed : paid > 0 ? paid : minimumDue;
+
+  const minimumSchedule = simulateFixedPaymentSchedule(balance, apr, minimumDue, startMonth);
+  const currentSchedule = simulateFixedPaymentSchedule(balance, apr, currentPayment, startMonth);
+
+  const targets: PayoffTargetOption[] = [24, 18, 12].map((months) => {
+    const req = computeRequiredPaymentForMonths(balance, apr, months);
+    const sched = simulateFixedPaymentSchedule(balance, apr, req, startMonth, months + 1);
+    const totalInterest = sched.totalInterest ?? 0;
+    return {
+      months,
+      payoffMonth: addMonthsYM(startMonth, months),
+      requiredMonthlyPayment: req,
+      extraOverCurrent: round2(Math.max(0, req - currentPayment)),
+      extraOverMinimum: round2(Math.max(0, req - minimumDue)),
+      totalInterest,
+      interestSavedVsCurrent:
+        currentSchedule.totalInterest !== null
+          ? round2(Math.max(0, currentSchedule.totalInterest - totalInterest))
+          : null,
+      interestSavedVsMinimum:
+        minimumSchedule.totalInterest !== null
+          ? round2(Math.max(0, minimumSchedule.totalInterest - totalInterest))
+          : null,
+    };
+  });
+
+  return {
+    startMonth,
+    balance,
+    apr,
+    monthlyInterest,
+    minimumDue,
+    currentPayment,
+    minimumSchedule,
+    currentSchedule,
+    targets,
+  };
+}
+
+export type PayoffStrategyMode = 'avalanche' | 'snowball' | 'hybrid';
+
+export interface TwoYearBillAllocation {
+  id: string;
+  name: string;
+  type: string;
+  apr: number;
+  startingBalance: number;
+  minimumDue: number;
+  monthlyInterest: number;
+  required24MoAlone: number;
+  extra24MoOverMin: number;
+  soloMinPayoffMonths: number | null;
+  priorityRank: number;
+  paidOffIn24Months: boolean;
+  payoffMonths: number | null;
+  payoffMonth: string | null;
+  endingBalance24: number;
+  totalInterestPaid24: number;
+  interestSaved24: number;
+  freedMinimumCash: number;
+  verdict: 'Quick Win (<= 3 mo)' | '2-Yr Payoff Target' | 'Partial Paydown' | 'Hold at Minimum';
+}
+
+export interface TwoYearStrategyTrajectoryPoint {
+  month: string;
+  monthOffset: number;
+  baselineTotalDebt: number;
+  strategyTotalDebt: number;
+  freedMinimums: number;
+  activeFocusName: string;
+}
+
+export interface TwoYearPayoffPlanResult {
+  startMonth: string;
+  strategy: PayoffStrategyMode;
+  extraMonthlyBudget: number;
+  cashFlowAvailable: number;
+  rollFreedMinimums: boolean;
+  excludeLowAprLoans: boolean;
+  startingTargetDebt: number;
+  endingBaselineDebt24: number;
+  endingStrategyDebt24: number;
+  debtEliminated24: number;
+  billsPaidOffCount: number;
+  totalTargetBillsCount: number;
+  freedMonthlyCashAt24: number;
+  interestSaved24: number;
+  allocations: TwoYearBillAllocation[];
+  trajectory: TwoYearStrategyTrajectoryPoint[];
+}
+
+/**
+ * Simulates paying minimum due on all bills while focusing 100% of available extra budget
+ * (plus freed minimums as bills reach $0) on the highest-priority target over 24 months.
+ */
+export function buildTwoYearPayoffPlan(
+  monthData: Pick<MonthlyBudget, 'month' | 'monthlyBudgetFund' | 'monthlyCashUsed' | 'bills'>,
+  options: {
+    strategy?: PayoffStrategyMode;
+    extraMonthlyBudget?: number;
+    rollFreedMinimums?: boolean;
+    excludeLowAprLoans?: boolean;
+  } = {}
+): TwoYearPayoffPlanResult {
+  const startMonth = monthData.month || '2026-12';
+  const strategy: PayoffStrategyMode = options.strategy || 'avalanche';
+  const rollFreedMinimums = options.rollFreedMinimums !== false;
+  const excludeLowAprLoans = options.excludeLowAprLoans !== false;
+  const summary = calculateMonthSummary(monthData);
+  const cashFlowAvailable = round2(Math.max(0, summary.cashFlow));
+  const extraMonthlyBudget =
+    options.extraMonthlyBudget !== undefined
+      ? round2(Math.max(0, options.extraMonthlyBudget))
+      : cashFlowAvailable;
+
+  const isLowAprLoan = (b: BillRecord) => b.type === 'Loan' && toNum(b.apr) > 0 && toNum(b.apr) <= 12;
+
+  const rawDebts = (monthData.bills || []).filter((b) => {
+    const bal = toNum(b.currentBalance);
+    if (bal <= 0 || b.status === 'Paid Off') return false;
+    if (excludeLowAprLoans && isLowAprLoan(b)) return false;
+    return true;
+  });
+
+  // Sort according to user's payoff strategy preference
+  const sorted = [...rawDebts].sort((a, b) => {
+    const balA = toNum(a.currentBalance);
+    const balB = toNum(b.currentBalance);
+    const aprA = toNum(a.apr);
+    const aprB = toNum(b.apr);
+    if (strategy === 'snowball') {
+      return balA - balB || aprB - aprA;
+    }
+    if (strategy === 'hybrid') {
+      // Quick wins (balance <= $1,000) first sorted by smallest balance, then highest APR
+      const aQuick = balA <= 1000 ? 0 : 1;
+      const bQuick = balB <= 1000 ? 0 : 1;
+      if (aQuick !== bQuick) return aQuick - bQuick;
+      if (aQuick === 0) return balA - balB;
+      return aprB - aprA || balA - balB;
+    }
+    // Avalanche: highest APR first, smallest balance breaks ties
+    return aprB - aprA || balA - balB;
+  });
+
+  interface SimAccount {
+    bill: BillRecord;
+    rank: number;
+    apr: number;
+    minDue: number;
+    startBal: number;
+    baseBal: number;
+    stratBal: number;
+    baseInterest: number;
+    stratInterest: number;
+    paidOffMonth: number | null;
+  }
+
+  const accounts: SimAccount[] = sorted.map((bill, idx) => {
+    const startBal = round2(Math.max(0, toNum(bill.currentBalance)));
+    const apr = Math.max(0, toNum(bill.apr));
+    const minDue = round2(Math.max(0, toNum(bill.amount)));
+    return {
+      bill,
+      rank: idx + 1,
+      apr,
+      minDue,
+      startBal,
+      baseBal: startBal,
+      stratBal: startBal,
+      baseInterest: 0,
+      stratInterest: 0,
+      paidOffMonth: null,
+    };
+  });
+
+  const startingTargetDebt = round2(accounts.reduce((s, a) => s + a.startBal, 0));
+  const trajectory: TwoYearStrategyTrajectoryPoint[] = [
+    {
+      month: startMonth,
+      monthOffset: 0,
+      baselineTotalDebt: startingTargetDebt,
+      strategyTotalDebt: startingTargetDebt,
+      freedMinimums: 0,
+      activeFocusName: accounts[0]?.bill.name || 'None',
+    },
+  ];
+
+  for (let m = 1; m <= 24; m++) {
+    // Step 1: Minimums-only baseline
+    for (const acc of accounts) {
+      if (acc.baseBal <= 0) continue;
+      const r = acc.apr / 100 / 12;
+      const interest = round2(acc.baseBal * r);
+      acc.baseInterest = round2(acc.baseInterest + interest);
+      const duePay = acc.minDue;
+      if (acc.baseBal + interest <= duePay) {
+        acc.baseBal = 0;
+      } else {
+        acc.baseBal = round2(Math.max(0, acc.baseBal + interest - duePay));
+      }
+    }
+
+    // Step 2: Strategy minimums pass + compute freed minimums from previously cleared bills
+    let freedThisMonth = 0;
+    for (const acc of accounts) {
+      if (acc.stratBal <= 0) {
+        freedThisMonth = round2(freedThisMonth + acc.minDue);
+        continue;
+      }
+      const r = acc.apr / 100 / 12;
+      const interest = round2(acc.stratBal * r);
+      acc.stratInterest = round2(acc.stratInterest + interest);
+      if (acc.stratBal + interest <= acc.minDue) {
+        freedThisMonth = round2(freedThisMonth + (acc.minDue - (acc.stratBal + interest)));
+        acc.stratBal = 0;
+        if (acc.paidOffMonth === null) acc.paidOffMonth = m;
+      } else {
+        acc.stratBal = round2(Math.max(0, acc.stratBal + interest - acc.minDue));
+      }
+    }
+
+    // Step 3: Allocate extra pool + rolled minimums to priority targets in order
+    let extraPool = round2(extraMonthlyBudget + (rollFreedMinimums ? freedThisMonth : 0));
+    const activeTarget = accounts.find((a) => a.stratBal > 0)?.bill.name || 'All Clear!';
+
+    for (const acc of accounts) {
+      if (extraPool <= 0) break;
+      if (acc.stratBal <= 0) continue;
+      if (extraPool >= acc.stratBal) {
+        extraPool = round2(extraPool - acc.stratBal);
+        acc.stratBal = 0;
+        if (acc.paidOffMonth === null) acc.paidOffMonth = m;
+      } else {
+        acc.stratBal = round2(acc.stratBal - extraPool);
+        extraPool = 0;
+      }
+    }
+
+    const totalBase = round2(accounts.reduce((s, a) => s + a.baseBal, 0));
+    const totalStrat = round2(accounts.reduce((s, a) => s + a.stratBal, 0));
+    const totalFreed = round2(
+      accounts.filter((a) => a.stratBal <= 0).reduce((s, a) => s + a.minDue, 0)
+    );
+
+    trajectory.push({
+      month: addMonthsYM(startMonth, m),
+      monthOffset: m,
+      baselineTotalDebt: totalBase,
+      strategyTotalDebt: totalStrat,
+      freedMinimums: totalFreed,
+      activeFocusName: activeTarget,
+    });
+  }
+
+  const allocations: TwoYearBillAllocation[] = accounts.map((acc) => {
+    const monthlyInterest = round2((acc.startBal * acc.apr) / 100 / 12);
+    const req24 = computeRequiredPaymentForMonths(acc.startBal, acc.apr, 24);
+    const soloMin = simulateFixedPaymentSchedule(acc.startBal, acc.apr, acc.minDue, startMonth);
+    const paidOff = acc.paidOffMonth !== null;
+    const verdict: TwoYearBillAllocation['verdict'] =
+      paidOff && (acc.paidOffMonth || 99) <= 3
+        ? 'Quick Win (<= 3 mo)'
+        : paidOff
+        ? '2-Yr Payoff Target'
+        : acc.stratBal < acc.startBal * 0.85
+        ? 'Partial Paydown'
+        : 'Hold at Minimum';
+
+    return {
+      id: acc.bill.id,
+      name: acc.bill.name,
+      type: acc.bill.type,
+      apr: acc.apr,
+      startingBalance: acc.startBal,
+      minimumDue: acc.minDue,
+      monthlyInterest,
+      required24MoAlone: req24,
+      extra24MoOverMin: round2(Math.max(0, req24 - acc.minDue)),
+      soloMinPayoffMonths: soloMin.payoffMonths,
+      priorityRank: acc.rank,
+      paidOffIn24Months: paidOff,
+      payoffMonths: acc.paidOffMonth,
+      payoffMonth: acc.paidOffMonth !== null ? addMonthsYM(startMonth, acc.paidOffMonth) : null,
+      endingBalance24: acc.stratBal,
+      totalInterestPaid24: acc.stratInterest,
+      interestSaved24: round2(Math.max(0, acc.baseInterest - acc.stratInterest)),
+      freedMinimumCash: paidOff ? acc.minDue : 0,
+      verdict,
+    };
+  });
+
+  const endingBaselineDebt24 = trajectory[trajectory.length - 1]?.baselineTotalDebt ?? startingTargetDebt;
+  const endingStrategyDebt24 = trajectory[trajectory.length - 1]?.strategyTotalDebt ?? startingTargetDebt;
+  const totalBaseInterest = round2(accounts.reduce((s, a) => s + a.baseInterest, 0));
+  const totalStratInterest = round2(accounts.reduce((s, a) => s + a.stratInterest, 0));
+
+  return {
+    startMonth,
+    strategy,
+    extraMonthlyBudget,
+    cashFlowAvailable,
+    rollFreedMinimums,
+    excludeLowAprLoans,
+    startingTargetDebt,
+    endingBaselineDebt24,
+    endingStrategyDebt24,
+    debtEliminated24: round2(Math.max(0, startingTargetDebt - endingStrategyDebt24)),
+    billsPaidOffCount: allocations.filter((a) => a.paidOffIn24Months).length,
+    totalTargetBillsCount: allocations.length,
+    freedMonthlyCashAt24: round2(
+      allocations.filter((a) => a.paidOffIn24Months).reduce((s, a) => s + a.minimumDue, 0)
+    ),
+    interestSaved24: round2(Math.max(0, totalBaseInterest - totalStratInterest)),
+    allocations,
+    trajectory,
+  };
+}

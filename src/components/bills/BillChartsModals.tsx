@@ -7,17 +7,21 @@ import {
   ChevronRight,
   CreditCard,
   Sliders,
+  Target,
   TrendingDown,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { fetchAdminArchives, fetchAllAdminMonths } from '../../services/api.ts';
 import type { BillRecord, BillSnapshot, MonthlyBudget } from '../../types/index.ts';
 import {
+  analyzeBillPayoffOptions,
   buildIndexedBalanceSeries,
   buildPayoffPathSeries,
   buildPortfolioAnalyticsSeries,
+  buildTwoYearPayoffPlan,
   calculateBillRowMetrics,
   getBillIdentityKey,
+  type PayoffStrategyMode,
 } from '../../utils/billMath.ts';
 import { formatDateNY, formatDateTimeNY, formatMonthLabel, getTodayNY } from '../../utils/dates.ts';
 import { formatPercent, formatUSD, round2, toNum } from '../../utils/money.ts';
@@ -70,15 +74,18 @@ export const IndividualBillHistoryModal: React.FC<{
   bills: BillRecord[];
   initialBill: BillRecord | null;
   currentMonth?: string;
-}> = ({ open, onClose, bills, initialBill, currentMonth }) => {
+  onOpenStrategyPlanner?: () => void;
+}> = ({ open, onClose, bills, initialBill, currentMonth, onOpenStrategyPlanner }) => {
   const [allMonths, setAllMonths] = useState<Record<string, MonthlyBudget>>({});
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [rangeMode, setRangeMode] = useState<'6m' | '1y' | 'all'>('1y');
   const [hoverMonth, setHoverMonth] = useState<string | null>(null);
+  const [whatIfMonthlyPay, setWhatIfMonthlyPay] = useState<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setHoverMonth(null);
+    setWhatIfMonthlyPay(null);
     fetchAllAdminMonths().then(setAllMonths).catch(() => {});
   }, [open]);
 
@@ -89,6 +96,7 @@ export const IndividualBillHistoryModal: React.FC<{
       );
       if (idx >= 0) setSelectedIdx(idx);
     }
+    setWhatIfMonthlyPay(null);
   }, [initialBill, bills]);
 
   const activeBill = bills[selectedIdx] || initialBill;
@@ -142,10 +150,17 @@ export const IndividualBillHistoryModal: React.FC<{
     return getTodayNY().slice(0, 7);
   }, [currentMonth, historyRows]);
 
+  const payoffOptions = useMemo(() => {
+    if (!activeBill) return null;
+    return analyzeBillPayoffOptions(activeBill, anchorMonth);
+  }, [activeBill, anchorMonth]);
+
   const payoffPath = useMemo(() => {
     if (!activeBill) return null;
-    return buildPayoffPathSeries(activeBill, anchorMonth, 24);
-  }, [activeBill, anchorMonth]);
+    const previewBill =
+      whatIfMonthlyPay !== null ? { ...activeBill, proposedAmount: whatIfMonthlyPay } : activeBill;
+    return buildPayoffPathSeries(previewBill, anchorMonth, 24);
+  }, [activeBill, anchorMonth, whatIfMonthlyPay]);
 
   const rowMetrics = useMemo(
     () => (activeBill ? calculateBillRowMetrics(activeBill, 'current') : null),
@@ -267,6 +282,7 @@ export const IndividualBillHistoryModal: React.FC<{
                 disabled={selectedIdx <= 0}
                 onClick={() => {
                   setHoverMonth(null);
+                  setWhatIfMonthlyPay(null);
                   setSelectedIdx((i) => Math.max(0, i - 1));
                 }}
                 className="touch-target inline-flex items-center gap-1 rounded-lg border border-[#dcd8ce] px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
@@ -282,6 +298,7 @@ export const IndividualBillHistoryModal: React.FC<{
                 disabled={selectedIdx >= bills.length - 1}
                 onClick={() => {
                   setHoverMonth(null);
+                  setWhatIfMonthlyPay(null);
                   setSelectedIdx((i) => Math.min(bills.length - 1, i + 1));
                 }}
                 className="touch-target inline-flex items-center gap-1 rounded-lg border border-[#dcd8ce] px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
@@ -379,14 +396,119 @@ export const IndividualBillHistoryModal: React.FC<{
                       : 'Exceeds 24 Months'}
                   </div>
                   <div className="text-[10px] text-[#6b675e] dark:text-slate-400 tabular-nums">
-                    {payoffPath && payoffPath.required24MonthPayment > 0
-                      ? `Needs ${formatUSD(payoffPath.required24MonthPayment)}/mo for 24-mo $0`
+                    {payoffPath && payoffPath.required24MonthPayment > 0 && payoffOptions
+                      ? payoffOptions.currentPayment > 0 && payoffPath.required24MonthPayment > payoffOptions.currentPayment
+                        ? `+${formatUSD(round2(payoffPath.required24MonthPayment - payoffOptions.currentPayment))}/mo needed (${formatUSD(payoffPath.required24MonthPayment)}/mo)`
+                        : `Needs ${formatUSD(payoffPath.required24MonthPayment)}/mo for 24-mo $0`
                       : 'No projection required'}
                   </div>
                 </>
               )}
             </div>
           </div>
+
+          {/* Interactive 2-Year or Less Payoff Decision Guide */}
+          {payoffOptions && payoffOptions.balance > 0 && (
+            <div className="rounded-xl border border-cyan-500/25 bg-[#efece4] p-3.5 dark:border-cyan-500/20 dark:bg-slate-800/50">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold text-[#1a1917] dark:text-white">
+                    <Target className="h-3.5 w-3.5 text-cyan-500" />
+                    How to Pay Off {activeBill.name} in 2 Years or Less
+                  </h4>
+                  <p className="text-[11px] text-[#5c5953] dark:text-slate-400 tabular-nums">
+                    Minimum Due: <strong>{formatUSD(payoffOptions.minimumDue)}/mo</strong> (
+                    {payoffOptions.minimumSchedule.payoffMonths
+                      ? `${payoffOptions.minimumSchedule.payoffMonths} mo · ${formatUSD(payoffOptions.minimumSchedule.totalInterest ?? 0)} int.`
+                      : 'exceeds 360 mo / interest-heavy'}
+                    ) · Current Payment: <strong>{formatUSD(payoffOptions.currentPayment)}/mo</strong> (
+                    {payoffOptions.currentSchedule.payoffMonths
+                      ? `${payoffOptions.currentSchedule.payoffMonths} mo · ${formatUSD(payoffOptions.currentSchedule.totalInterest ?? 0)} int.`
+                      : 'interest-heavy'}
+                    )
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {whatIfMonthlyPay !== null && (
+                    <button
+                      type="button"
+                      onClick={() => setWhatIfMonthlyPay(null)}
+                      className="rounded-lg border border-[#dcd8ce] px-2.5 py-1 text-[11px] font-semibold hover:bg-[#e3dfd4] dark:border-slate-600 dark:hover:bg-slate-700"
+                    >
+                      Reset Chart Line
+                    </button>
+                  )}
+                  {onOpenStrategyPlanner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenStrategyPlanner();
+                      }}
+                      className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-700"
+                    >
+                      Compare All Bills (2-Yr Strategy) →
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {payoffOptions.targets.map((tgt) => {
+                  const isPlotted =
+                    whatIfMonthlyPay !== null && Math.abs(whatIfMonthlyPay - tgt.requiredMonthlyPayment) < 0.05;
+                  return (
+                    <div
+                      key={tgt.months}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
+                        isPlotted
+                          ? 'border-cyan-500 bg-cyan-500/15'
+                          : 'border-[#dcd8ce] bg-[#faf8f4] dark:border-slate-700 dark:bg-slate-900/70'
+                      }`}
+                    >
+                      <div className="min-w-0 tabular-nums">
+                        <div className="font-bold">
+                          {tgt.months} Months ({formatMonthLabel(tgt.payoffMonth)})
+                        </div>
+                        <div className="text-[11px] text-[#5c5953] dark:text-slate-300">
+                          Pay <strong>{formatUSD(tgt.requiredMonthlyPayment)}/mo</strong>{' '}
+                          {tgt.extraOverCurrent > 0 ? (
+                            <span className="text-amber-600 dark:text-amber-300">
+                              (+{formatUSD(tgt.extraOverCurrent)}/mo)
+                            </span>
+                          ) : (
+                            <span className="text-emerald-600 dark:text-emerald-400">(Already on pace)</span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-[#6b675e] dark:text-slate-400">
+                          Total Int: {formatUSD(tgt.totalInterest)}
+                          {tgt.interestSavedVsCurrent !== null && tgt.interestSavedVsCurrent > 0
+                            ? ` · Saves ${formatUSD(tgt.interestSavedVsCurrent)}`
+                            : tgt.interestSavedVsMinimum !== null && tgt.interestSavedVsMinimum > 0
+                            ? ` · Saves ${formatUSD(tgt.interestSavedVsMinimum)} vs min`
+                            : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWhatIfMonthlyPay(isPlotted ? null : tgt.requiredMonthlyPayment)
+                        }
+                        className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                          isPlotted
+                            ? 'bg-cyan-600 text-white'
+                            : 'bg-[#edeae2] text-[#1a1917] hover:bg-cyan-600 hover:text-white dark:bg-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {isPlotted ? 'Plotted' : 'Plot Path'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Vivid Dual-Axis SVG Chart */}
           <div className="rounded-xl border border-[#dcd8ce] bg-gradient-to-b from-[#faf8f4] to-[#f1ede3] p-3.5 shadow-sm dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-950">
@@ -764,12 +886,12 @@ export const IndividualBillHistoryModal: React.FC<{
 export const BalanceAnalyticsModal: React.FC<{
   open: boolean;
   onClose: () => void;
-  initialTab?: 'progress' | 'cards' | 'simulation' | 'records';
+  initialTab?: 'progress' | 'strategy' | 'cards' | 'simulation' | 'records';
   currentMonth: MonthlyBudget | null;
   onApplySimulation?: (updatedBills: BillRecord[]) => Promise<void>;
 }> = ({ open, onClose, initialTab = 'progress', currentMonth, onApplySimulation }) => {
   const { pushToast } = useApp();
-  const [tab, setTab] = useState<'progress' | 'cards' | 'simulation' | 'records'>(initialTab);
+  const [tab, setTab] = useState<'progress' | 'strategy' | 'cards' | 'simulation' | 'records'>(initialTab);
   const [allMonths, setAllMonths] = useState<Record<string, MonthlyBudget>>({});
   const [snapshots, setSnapshots] = useState<BillSnapshot[]>([]);
   const [range, setRange] = useState<'6m' | '1y' | 'all'>('1y');
@@ -778,6 +900,13 @@ export const BalanceAnalyticsModal: React.FC<{
   const [excludeYorktown, setExcludeYorktown] = useState(true);
   const [latestDetailOpen, setLatestDetailOpen] = useState(false);
   const [hoverMonth, setHoverMonth] = useState<string | null>(null);
+
+  // 2-Year Payoff Strategy Planner state
+  const [strategyMode, setStrategyMode] = useState<PayoffStrategyMode>('avalanche');
+  const [extraBudgetInput, setExtraBudgetInput] = useState<number | null>(null);
+  const [rollFreedMinimums, setRollFreedMinimums] = useState(true);
+  const [excludeLowAprLoans, setExcludeLowAprLoans] = useState(true);
+  const [hoverStrategyMonth, setHoverStrategyMonth] = useState<string | null>(null);
 
   // Simulation state
   const [simPayments, setSimPayments] = useState<Record<string, number>>({});
@@ -971,6 +1100,7 @@ export const BalanceAnalyticsModal: React.FC<{
         <div className="flex flex-wrap gap-2 border-b border-[#e3dfd4] pb-3 dark:border-slate-800">
           {[
             { id: 'progress', label: 'All Bills Balance Progress', icon: <TrendingDown className="h-4 w-4" /> },
+            { id: 'strategy', label: '2-Year Payoff Strategy (Min Others)', icon: <Target className="h-4 w-4" /> },
             { id: 'cards', label: 'Card Finder & Credit Progress', icon: <CreditCard className="h-4 w-4" /> },
             { id: 'simulation', label: 'Balance Simulation', icon: <Sliders className="h-4 w-4" /> },
             { id: 'records', label: `Bill Records & Snapshots (${snapshots.length})`, icon: <BarChart3 className="h-4 w-4" /> },
@@ -1439,6 +1569,359 @@ export const BalanceAnalyticsModal: React.FC<{
             )}
           </div>
         )}
+
+        {tab === 'strategy' && currentMonth && (() => {
+          const plan = buildTwoYearPayoffPlan(currentMonth, {
+            strategy: strategyMode,
+            extraMonthlyBudget: extraBudgetInput ?? undefined,
+            rollFreedMinimums,
+            excludeLowAprLoans,
+          });
+          const traj = plan.trajectory;
+          const maxDebt = Math.max(100, ...traj.map((t) => Math.max(t.baselineTotalDebt, t.strategyTotalDebt)));
+          const sW = 760;
+          const sH = 235;
+          const sPadL = 62;
+          const sPadR = 24;
+          const sPadT = 20;
+          const sPadB = 32;
+          const sPlotW = sW - sPadL - sPadR;
+          const sPlotH = sH - sPadT - sPadB;
+          const sX = (idx: number) => sPadL + (idx / Math.max(1, traj.length - 1)) * sPlotW;
+          const sY = (val: number) => sPadT + sPlotH - (Math.max(0, val) / maxDebt) * sPlotH;
+          const basePts = traj.map((t, i) => ({ x: sX(i), y: sY(t.baselineTotalDebt), pt: t }));
+          const stratPts = traj.map((t, i) => ({ x: sX(i), y: sY(t.strategyTotalDebt), pt: t }));
+          const baseD = buildSmoothSvgPath(basePts);
+          const stratD = buildSmoothSvgPath(stratPts);
+          const stratAreaD =
+            stratPts.length >= 2
+              ? `${stratD} L ${stratPts[stratPts.length - 1].x.toFixed(1)} ${(sPadT + sPlotH).toFixed(1)} L ${stratPts[0].x.toFixed(1)} ${(sPadT + sPlotH).toFixed(1)} Z`
+              : '';
+          const inspected =
+            traj.find((t) => t.month === hoverStrategyMonth) || traj[traj.length - 1];
+          const topRecommended = plan.allocations.slice(0, 3);
+
+          return (
+            <div className="space-y-4">
+              {/* Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e3dfd4] bg-[#efece4] p-3 text-xs dark:border-slate-800 dark:bg-slate-800/50">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold">Payoff Priority:</span>
+                  {([
+                    { id: 'avalanche', label: 'Highest APR First (Saves Most Interest)' },
+                    { id: 'snowball', label: 'Smallest Balance First (Quick Wins)' },
+                    { id: 'hybrid', label: 'Hybrid (<= $1k Wins First, Then APR)' },
+                  ] as const).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setStrategyMode(m.id)}
+                      className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
+                        strategyMode === m.id
+                          ? 'bg-[#1f7a4c] text-white'
+                          : 'bg-[#faf8f4] text-[#4a463f] hover:bg-[#e3dfd4] dark:bg-slate-900 dark:text-slate-300'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    Extra $/mo above minimums:
+                    <input
+                      type="number"
+                      min={0}
+                      step="25"
+                      value={extraBudgetInput ?? plan.cashFlowAvailable}
+                      onChange={(e) => setExtraBudgetInput(Math.max(0, Number(e.target.value)))}
+                      className="w-24 rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-right font-bold tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: '$0', val: 0 },
+                      { label: '$250', val: 250 },
+                      { label: '$500', val: 500 },
+                      { label: `Surplus (${formatUSD(plan.cashFlowAvailable)})`, val: plan.cashFlowAvailable },
+                      { label: '$1,000', val: 1000 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setExtraBudgetInput(preset.val)}
+                        className="rounded-md border border-[#dcd8ce] bg-[#faf8f4] px-2 py-0.5 text-[11px] font-medium hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={rollFreedMinimums}
+                      onChange={(e) => setRollFreedMinimums(e.target.checked)}
+                    />
+                    Roll freed minimum payments into the next target bill
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={excludeLowAprLoans}
+                      onChange={(e) => setExcludeLowAprLoans(e.target.checked)}
+                    />
+                    Keep low-APR loans (&lt;= 12% like Third Federal / Green Sky) on minimums only
+                  </label>
+                </div>
+              </div>
+
+              {/* 4 Strategy Impact Cards */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                    Paid Off to $0 in ≤ 2 Yrs
+                  </div>
+                  <div className="text-lg font-bold tabular-nums">
+                    {plan.billsPaidOffCount} / {plan.totalTargetBillsCount} Bills
+                  </div>
+                  <div className="text-[10px] text-[#5c5953] dark:text-slate-300">
+                    While paying min on others
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-cyan-700 dark:text-cyan-300">
+                    Monthly Minimums Freed
+                  </div>
+                  <div className="text-lg font-bold tabular-nums text-cyan-700 dark:text-cyan-300">
+                    +{formatUSD(plan.freedMonthlyCashAt24)}/mo
+                  </div>
+                  <div className="text-[10px] text-[#5c5953] dark:text-slate-300">
+                    Unlocked cash flow by Month 24
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 py-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 dark:text-violet-300">
+                    24-Mo Debt Eliminated
+                  </div>
+                  <div className="text-lg font-bold tabular-nums">
+                    {formatUSD(plan.debtEliminated24)}
+                  </div>
+                  <div className="text-[10px] text-[#5c5953] dark:text-slate-300 tabular-nums">
+                    {formatUSD(plan.startingTargetDebt)} → {formatUSD(plan.endingStrategyDebt24)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                    24-Mo Interest Saved
+                  </div>
+                  <div className="text-lg font-bold tabular-nums text-amber-700 dark:text-amber-300">
+                    {formatUSD(plan.interestSaved24)}
+                  </div>
+                  <div className="text-[10px] text-[#5c5953] dark:text-slate-300">
+                    Saved vs minimums-only pace
+                  </div>
+                </div>
+              </div>
+
+              {/* Recommended Next Action Banner */}
+              {topRecommended.length > 0 && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs">
+                  <span className="font-bold text-emerald-700 dark:text-emerald-300">Recommended Next Action: </span>
+                  Put your <strong>{formatUSD(plan.extraMonthlyBudget)}/mo</strong> extra cash onto{' '}
+                  <strong>#{topRecommended[0].priorityRank} {topRecommended[0].name}</strong> (
+                  {topRecommended[0].apr}% APR, {formatUSD(topRecommended[0].startingBalance)} bal → clears to{' '}
+                  <strong>$0</strong>{' '}
+                  {topRecommended[0].payoffMonth
+                    ? `in ${topRecommended[0].payoffMonths} mo (${formatMonthLabel(topRecommended[0].payoffMonth)})`
+                    : 'fastest'}{' '}
+                  and frees <strong>{formatUSD(topRecommended[0].minimumDue)}/mo</strong>). Keep all other bills at minimum due!
+                </div>
+              )}
+
+              {/* Vivid 24-Month Strategy Chart */}
+              <div className="rounded-xl border border-[#dcd8ce] bg-gradient-to-b from-[#faf8f4] to-[#f1ede3] p-4 shadow-sm dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-950">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" />
+                      Focus Strategy Debt ($)
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-rose-500 dark:text-rose-400">
+                      <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-rose-500" />
+                      Minimum Payments Only ($)
+                    </span>
+                  </div>
+                  {inspected && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#dcd8ce] bg-[#faf8f4]/90 px-2.5 py-1 font-medium tabular-nums dark:border-slate-700 dark:bg-slate-800/80">
+                      <span className="font-bold">{formatMonthLabel(inspected.month)} (Mo {inspected.monthOffset})</span>
+                      <span>
+                        Strategy: <strong className="text-emerald-600 dark:text-emerald-400">{formatUSD(inspected.strategyTotalDebt)}</strong>
+                      </span>
+                      <span>
+                        Min Only: <strong className="text-rose-500">{formatUSD(inspected.baselineTotalDebt)}</strong>
+                      </span>
+                      <span>
+                        Freed Min: <strong className="text-cyan-600 dark:text-cyan-300">+{formatUSD(inspected.freedMinimums)}/mo</strong>
+                      </span>
+                      <span className="text-[#6b675e] dark:text-slate-400">Focus: {inspected.activeFocusName}</span>
+                    </div>
+                  )}
+                </div>
+
+                <svg
+                  viewBox={`0 0 ${sW} ${sH}`}
+                  className="h-52 w-full select-none"
+                  role="img"
+                  aria-label="24-month debt payoff strategy comparison chart"
+                  onMouseLeave={() => setHoverStrategyMonth(null)}
+                >
+                  <defs>
+                    <linearGradient id="strategyDebtGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" stopOpacity="0.35" />
+                      <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
+                  {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+                    const y = sPadT + sPlotH * (1 - frac);
+                    const tick = round2(maxDebt * frac);
+                    return (
+                      <g key={frac}>
+                        <line
+                          x1={sPadL}
+                          y1={y}
+                          x2={sW - sPadR}
+                          y2={y}
+                          stroke="currentColor"
+                          strokeDasharray={frac === 0 ? undefined : '3 4'}
+                          className={frac === 0 ? 'text-slate-400/70 dark:text-slate-600' : 'text-slate-300/60 dark:text-slate-700/70'}
+                        />
+                        <text x={sPadL - 8} y={y + 3.5} textAnchor="end" fontSize="10" fill="currentColor" className="text-[#6b675e] dark:text-slate-400 tabular-nums">
+                          {tick >= 1000 ? `$${(tick / 1000).toFixed(1)}k` : `$${tick.toFixed(0)}`}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {stratAreaD && <path d={stratAreaD} fill="url(#strategyDebtGrad)" />}
+                  {baseD && <path d={baseD} fill="none" stroke="#f43f5e" strokeWidth="2.4" strokeDasharray="6 4" />}
+                  {stratD && <path d={stratD} fill="none" stroke="#10b981" strokeWidth="3.2" />}
+                  {traj.map((t, i) => {
+                    const x = sX(i);
+                    const sliceW = sPlotW / Math.max(1, traj.length - 1);
+                    const isHover = inspected?.month === t.month;
+                    return (
+                      <g key={t.month}>
+                        {isHover && (
+                          <>
+                            <line x1={x} y1={sPadT} x2={x} y2={sPadT + sPlotH} stroke="#94a3b8" strokeOpacity="0.6" />
+                            <circle cx={x} cy={sY(t.strategyTotalDebt)} r="5" fill="#10b981" stroke="#0f172a" strokeWidth="1.4" />
+                            <circle cx={x} cy={sY(t.baselineTotalDebt)} r="4" fill="#f43f5e" stroke="#0f172a" strokeWidth="1.2" />
+                          </>
+                        )}
+                        {(i === 0 || i === traj.length - 1 || i % 4 === 0) && (
+                          <text
+                            x={x}
+                            y={sH - 8}
+                            textAnchor={i === 0 ? 'start' : i === traj.length - 1 ? 'end' : 'middle'}
+                            fontSize="10"
+                            fill="currentColor"
+                            className="text-[#6b675e] dark:text-slate-400 tabular-nums"
+                          >
+                            Mo {t.monthOffset}
+                          </text>
+                        )}
+                        <rect
+                          x={x - sliceW / 2}
+                          y={sPadT}
+                          width={Math.max(10, sliceW)}
+                          height={sPlotH}
+                          fill="transparent"
+                          className="cursor-crosshair"
+                          onMouseEnter={() => setHoverStrategyMonth(t.month)}
+                          onClick={() => setHoverStrategyMonth(t.month)}
+                        />
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+
+              {/* Prioritized Decision Table */}
+              <div className="overflow-x-auto rounded-xl border border-[#e3dfd4] dark:border-slate-800">
+                <table className="spreadsheet-table text-left text-xs">
+                  <thead className="bg-[#edeae2] dark:bg-slate-800">
+                    <tr>
+                      <th className="p-2.5">Rank</th>
+                      <th className="p-2.5">Bill</th>
+                      <th className="p-2.5 text-right">APR</th>
+                      <th className="p-2.5 text-right">Current Bal</th>
+                      <th className="p-2.5 text-right">Min Due</th>
+                      <th className="p-2.5 text-right">24-Mo Alone Extra</th>
+                      <th className="p-2.5">Strategy Payoff</th>
+                      <th className="p-2.5 text-right">Freed Min/mo</th>
+                      <th className="p-2.5 text-right">24-Mo Int. Saved</th>
+                      <th className="p-2.5">Decision</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
+                    {plan.allocations.map((a) => (
+                      <tr key={a.id} className={a.priorityRank === 1 ? 'bg-emerald-500/10' : ''}>
+                        <td className="p-2.5 font-bold">#{a.priorityRank}</td>
+                        <td className="p-2.5 font-semibold">{a.name}</td>
+                        <td className="p-2.5 text-right text-amber-600 dark:text-amber-300">
+                          {a.apr > 0 ? `${a.apr.toFixed(2)}%` : '—'}
+                        </td>
+                        <td className="p-2.5 text-right">{formatUSD(a.startingBalance)}</td>
+                        <td className="p-2.5 text-right">{formatUSD(a.minimumDue)}</td>
+                        <td className="p-2.5 text-right text-[#5c5953] dark:text-slate-300">
+                          {a.extra24MoOverMin > 0 ? `+${formatUSD(a.extra24MoOverMin)}/mo` : 'Min suffices'}
+                        </td>
+                        <td className="p-2.5 font-semibold">
+                          {a.paidOffIn24Months ? (
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              Mo {a.payoffMonths} ({a.payoffMonth ? formatMonthLabel(a.payoffMonth) : ''})
+                            </span>
+                          ) : (
+                            <span className="text-[#6b675e] dark:text-slate-400">
+                              Rem {formatUSD(a.endingBalance24)} @ Mo 24
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-semibold text-cyan-600 dark:text-cyan-300">
+                          {a.freedMinimumCash > 0 ? `+${formatUSD(a.freedMinimumCash)}` : '—'}
+                        </td>
+                        <td className="p-2.5 text-right text-amber-600 dark:text-amber-300">
+                          {a.interestSaved24 > 0 ? formatUSD(a.interestSaved24) : '—'}
+                        </td>
+                        <td className="p-2.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              a.verdict === 'Quick Win (<= 3 mo)'
+                                ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300'
+                                : a.verdict === '2-Yr Payoff Target'
+                                ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                : a.verdict === 'Partial Paydown'
+                                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                : 'bg-slate-500/15 text-[#5c5953] dark:text-slate-400'
+                            }`}
+                          >
+                            {a.verdict}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
 
         {tab === 'cards' && (
           <div className="space-y-3">
