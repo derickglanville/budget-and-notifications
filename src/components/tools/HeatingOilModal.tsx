@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   Flame,
   Plus,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { fetchOilLocalPrices, type OilLocalPricesResponse } from '../../services/api.ts';
 import type { HomeHeatingOilState, OilDelivery, OilGaugeReading } from '../../types/index.ts';
 import { formatDateNY, getTodayNY } from '../../utils/dates.ts';
 import { formatUSD, round2, toNum } from '../../utils/money.ts';
@@ -46,7 +48,35 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
   const [gaugeHistoryOffset, setGaugeHistoryOffset] = useState(0); // 0 = live historical-burn estimate, 1..N = prior saved readings
   const [selectedMonthlyYear, setSelectedMonthlyYear] = useState<number | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
+  const [localPrices, setLocalPrices] = useState<OilLocalPricesResponse | null>(null);
+  const [loadingPrices, setLoadingPrices] = useState(false);
+  const [calcRateSource, setCalcRateSource] = useState<'nyserda' | 'homeheat'>('nyserda');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadLocalPrices = async (forceRefresh = false) => {
+    setLoadingPrices(true);
+    try {
+      const data = await fetchOilLocalPrices(forceRefresh);
+      setLocalPrices(data);
+      if (forceRefresh) {
+        pushToast({
+          tone: data.nyserda.live || data.homeHeat.live ? 'success' : 'info',
+          title: 'Local oil prices updated',
+          detail: `NYSERDA ${formatUSD(data.nyserda.price)}/gal (${data.nyserda.date})${data.homeHeat.suppliers[0] ? ` · HomeHeat lowest ${formatUSD(data.homeHeat.suppliers[0].price)}/gal` : ''}`,
+        });
+      }
+    } catch {
+      // ignore; UI retains existing or fallback state
+    } finally {
+      setLoadingPrices(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && tab === 'prices' && !localPrices) {
+      loadLocalPrices(false);
+    }
+  }, [open, tab]);
 
   // Add reading / photo workflow state
   const [newReading, setNewReading] = useState({
@@ -1004,7 +1034,261 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
           </div>
         )}
 
-        {(tab === 'prices' || tab === 'price-changes') && (
+        {tab === 'prices' && (() => {
+          const nyPrice = localPrices?.nyserda.price ?? 5.15;
+          const nyDate = localPrices?.nyserda.date ?? '2026-12-14';
+          const nyUrl =
+            localPrices?.nyserda.sourceUrl ||
+            'https://www.nyserda.ny.gov/Researchers-and-Policymakers/Energy-Prices/Home-Heating-Oil';
+          const hhUrl = localPrices?.homeHeat.url || 'https://www.gethomeheat.com/prices/ny/yorktown-heights';
+          const hhSuppliers = localPrices?.homeHeat.suppliers || [
+            { name: 'Barrco Fuel', city: 'Katonah', price: 3.9, phone: '(914) 200-1224', website: 'https://barrcofuel.com/', profileUrl: 'https://www.gethomeheat.com/supplier/barrco-fuel' },
+          ];
+          const topQuote = hhSuppliers[0];
+          const calcUnitPrice = calcRateSource === 'homeheat' && topQuote ? topQuote.price : nyPrice;
+          const latestPricedDelivery = deliveriesDesc.find((d) => toNum(d.price) > 0) || analysis.latestDelivery;
+
+          return (
+            <div className="space-y-4">
+              {/* Top Local Oil Price Check Card */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                <div>
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5c5953] dark:text-slate-400">
+                    YORKTOWN HEIGHTS, NY · #2 HEATING OIL
+                  </div>
+                  <h3 className="mt-0.5 text-lg font-extrabold text-[#1a1917] dark:text-white">
+                    Local oil price check
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#5c5953] dark:text-slate-300">
+                    Compare the official Lower Hudson survey with live HomeHeat Yorktown Heights supplier quotes before ordering. Westchester County is included in the Lower Hudson region.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingPrices}
+                  onClick={() => loadLocalPrices(true)}
+                  className="touch-target inline-flex items-center gap-1.5 rounded-xl bg-[#0f4c75] px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#0d3e60] disabled:opacity-60 dark:bg-[#1f7a4c] dark:hover:bg-[#17613b]"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingPrices ? 'animate-spin' : ''}`} />
+                  {loadingPrices ? 'Checking...' : 'Check latest average'}
+                </button>
+              </div>
+
+              {/* Two Side-by-Side Comparison Cards */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {/* Left: NYSERDA Lower Hudson Average */}
+                <div className="flex flex-col justify-between rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#5c5953] dark:text-slate-400">
+                        NYSERDA · LOWER HUDSON AVERAGE
+                      </span>
+                      {localPrices?.nyserda.live && (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                          LIVE
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2 text-3xl font-extrabold tabular-nums text-[#1a1917] dark:text-white">
+                      ${nyPrice.toFixed(2)} <span className="text-xl font-bold text-[#4a463f] dark:text-slate-300">/ gal</span>
+                    </div>
+                    <div className="mt-1 text-xs font-medium text-[#5c5953] dark:text-slate-400">
+                      Survey {nyDate}
+                    </div>
+                    <p className="mt-3 text-xs leading-relaxed text-[#5c5953] dark:text-slate-300">
+                      Posted credit price, not a guaranteed Yorktown delivery quote. NYSERDA surveys dealers weekly during heating season.
+                    </p>
+                  </div>
+                  <div className="mt-4">
+                    <a
+                      href={nyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#0f4c75] underline hover:text-[#0d3e60] dark:text-teal-300"
+                    >
+                      View NYSERDA source
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+
+                {/* Right: HomeHeat Local Supplier Quote */}
+                <div className="flex flex-col justify-between rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#5c5953] dark:text-slate-400">
+                        {topQuote ? `${topQuote.name.toUpperCase()} · HOMEHEAT LOCAL QUOTE` : 'HOMEHEAT · YORKTOWN HEIGHTS QUOTE'}
+                      </span>
+                      {localPrices?.homeHeat.live && (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                          LIVE ({hhSuppliers.length} quotes)
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2 text-3xl font-extrabold tabular-nums text-[#1a1917] dark:text-white">
+                      {topQuote ? `$${topQuote.price.toFixed(2)}` : '—'}{' '}
+                      <span className="text-xl font-bold text-[#4a463f] dark:text-slate-300">/ gal</span>
+                    </div>
+                    <div className="mt-1 text-xs font-medium text-[#5c5953] dark:text-slate-400">
+                      {topQuote
+                        ? `${topQuote.name} (${topQuote.city}) · Checked ${localPrices?.homeHeat.reportedAt || todayISO}`
+                        : 'Yorktown Heights, NY'}
+                    </div>
+                    <p className="mt-3 text-xs leading-relaxed text-[#5c5953] dark:text-slate-300">
+                      Confirm the current price, fees, minimum order, and payment terms with the supplier before ordering. Cash/C.O.D. quotes are separate from the NYSERDA regional survey.
+                    </p>
+                  </div>
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <a
+                      href={topQuote?.profileUrl || hhUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#0f4c75] underline hover:text-[#0d3e60] dark:text-teal-300"
+                    >
+                      {topQuote ? `${topQuote.name} page` : 'HomeHeat supplier page'}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href={hhUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="touch-target inline-flex items-center gap-1.5 rounded-xl bg-amber-300 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-sm hover:bg-amber-400"
+                    >
+                      Compare Yorktown prices
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              {/* What that could mean for your next delivery */}
+              <div className="rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-extrabold text-[#1a1917] dark:text-white">
+                    What that could mean for your next delivery
+                  </h4>
+                  <div className="inline-flex rounded-xl bg-[#edeae2] p-0.5 text-[11px] font-semibold dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setCalcRateSource('nyserda')}
+                      className={`rounded-lg px-2.5 py-1 ${
+                        calcRateSource === 'nyserda'
+                          ? 'bg-[#0f4c75] text-white dark:bg-[#1f7a4c]'
+                          : 'text-[#5c5953] dark:text-slate-300'
+                      }`}
+                    >
+                      NYSERDA (${nyPrice.toFixed(2)})
+                    </button>
+                    {topQuote && (
+                      <button
+                        type="button"
+                        onClick={() => setCalcRateSource('homeheat')}
+                        className={`rounded-lg px-2.5 py-1 ${
+                          calcRateSource === 'homeheat'
+                            ? 'bg-[#0f4c75] text-white dark:bg-[#1f7a4c]'
+                            : 'text-[#5c5953] dark:text-slate-300'
+                        }`}
+                      >
+                        Lowest Quote (${topQuote.price.toFixed(2)})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {[
+                    { label: '100 gallons', gallons: 100 },
+                    { label: '150 gallons', gallons: 150 },
+                    { label: `${analysis.capacity} gallons · full tank`, gallons: analysis.capacity },
+                  ].map((box) => (
+                    <div
+                      key={box.label}
+                      className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3.5 py-3 dark:border-slate-700 dark:bg-slate-800/50"
+                    >
+                      <div className="text-[11px] font-medium text-[#5c5953] dark:text-slate-400">{box.label}</div>
+                      <div className="mt-1 text-lg font-extrabold tabular-nums text-[#1a1917] dark:text-white">
+                        {formatUSD(box.gallons * calcUnitPrice)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <p className="mt-3 text-[11px] text-[#6b675e] dark:text-slate-400">
+                  Gallons × {calcRateSource === 'homeheat' ? 'quoted HomeHeat' : 'surveyed NYSERDA'} price only. Taxes, delivery fees, minimum order, payment method and your actual tank space may change the invoice.
+                </p>
+                {latestPricedDelivery && (
+                  <p className="mt-1 text-[11px] text-[#4a463f] dark:text-slate-300">
+                    Your last entered delivery price:{' '}
+                    <strong>{formatUSD(toNum(latestPricedDelivery.price))} / gal</strong> on{' '}
+                    <strong>{latestPricedDelivery.date}</strong> from{' '}
+                    <strong>{latestPricedDelivery.company || 'Local Supplier'}</strong>. It is historical, not a current quote.
+                  </p>
+                )}
+              </div>
+
+              {/* Live HomeHeat Yorktown Heights Supplier Table */}
+              <div className="rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-[#1a1917] dark:text-white">
+                      Yorktown Heights Local Suppliers (HomeHeat)
+                    </h4>
+                    <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                      Sorted lowest cash/COD quote first · source: gethomeheat.com/prices/ny/yorktown-heights
+                    </p>
+                  </div>
+                  <a
+                    href={hhUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0f4c75] underline dark:text-teal-300"
+                  >
+                    Open full HomeHeat list
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <div className="overflow-x-auto rounded-xl border border-[#e3dfd4] dark:border-slate-800">
+                  <table className="spreadsheet-table text-left text-xs">
+                    <thead>
+                      <tr>
+                        <th>Supplier</th>
+                        <th>Town</th>
+                        <th className="text-right">Price/Gal</th>
+                        <th>Phone</th>
+                        <th>Link</th>
+                      </tr>
+                    </thead>
+                    <tbody className="tabular-nums">
+                      {hhSuppliers.map((sup) => (
+                        <tr key={sup.name}>
+                          <td className="font-semibold">{sup.name}</td>
+                          <td>{sup.city || '—'}</td>
+                          <td className="text-right font-bold text-emerald-700 dark:text-emerald-300">
+                            ${sup.price.toFixed(2)}
+                          </td>
+                          <td>{sup.phone || '—'}</td>
+                          <td>
+                            <a
+                              href={sup.website || sup.profileUrl || hhUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-[#0f4c75] underline dark:text-teal-300"
+                            >
+                              {sup.website ? 'Website' : 'Profile'}
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {tab === 'price-changes' && (
           <div className="space-y-3">
             <h3 className="text-sm font-bold">Historical Delivery Prices (Newest First)</h3>
             <div className="overflow-x-auto rounded-xl border border-[#e3dfd4] dark:border-slate-800">

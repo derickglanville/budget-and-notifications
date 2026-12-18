@@ -502,6 +502,113 @@ export function createApp() {
     res.json({ ok: true, id: mediaId, createdAt: nowIso });
   });
 
+  // Home Heating Oil live local price lookup (NYSERDA Open Data + HomeHeat Yorktown Heights)
+  let oilPriceCache = { ts: 0, payload: null };
+  app.get('/api/oil/local-prices', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const now = Date.now();
+    if (!forceRefresh && oilPriceCache.payload && now - oilPriceCache.ts < 10 * 60 * 1000) {
+      return res.json(oilPriceCache.payload);
+    }
+
+    const fallback = {
+      nyserda: {
+        price: 5.15,
+        date: '2026-12-14',
+        statewidePrice: 5.05,
+        sourceUrl: 'https://www.nyserda.ny.gov/Researchers-and-Policymakers/Energy-Prices/Home-Heating-Oil',
+        live: false,
+      },
+      homeHeat: {
+        url: 'https://www.gethomeheat.com/prices/ny/yorktown-heights',
+        reportedAt: new Date().toISOString().slice(0, 10),
+        suppliers: [
+          { name: 'Barrco Fuel', city: 'Katonah', price: 3.9, phone: '(914) 200-1224', website: 'https://barrcofuel.com/', profileUrl: 'https://www.gethomeheat.com/supplier/barrco-fuel' },
+          { name: 'Serv-All Fuel', city: 'Carmel', price: 3.93, phone: '(845) 855-3705', website: 'https://www.servallfuel.com', profileUrl: 'https://www.gethomeheat.com/supplier/serv-all-fuel' },
+          { name: 'Stormville Oil', city: 'Stormville', price: 3.93, phone: '(845) 226-3100', website: 'https://www.stormvilleoil.com', profileUrl: 'https://www.gethomeheat.com/supplier/stormville-oil' },
+          { name: 'Chrysalis Fuel', city: 'Cold Spring', price: 3.93, phone: '(845) 265-2002', website: 'https://www.chrysalisfuelinc.com', profileUrl: 'https://www.gethomeheat.com/supplier/chrysalis-fuel' },
+        ],
+        live: false,
+      },
+      fetchedAt: new Date().toISOString(),
+    };
+
+    const [nyRes, hhRes] = await Promise.allSettled([
+      fetch('https://data.ny.gov/resource/rc94-5y2u.json?$order=date%20DESC&$limit=2', {
+        signal: AbortSignal.timeout(5500),
+      }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`NYSERDA ${r.status}`)))),
+      fetch('https://www.gethomeheat.com/prices/ny/yorktown-heights', {
+        signal: AbortSignal.timeout(5500),
+        headers: { 'User-Agent': 'BudgetAndNotifications/2.0' },
+      }).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HomeHeat ${r.status}`)))),
+    ]);
+
+    const result = structuredClone(fallback);
+    if (nyRes.status === 'fulfilled' && Array.isArray(nyRes.value) && nyRes.value[0]) {
+      const latest = nyRes.value[0];
+      const p = Number(latest.lower_hudson_average_gal);
+      if (Number.isFinite(p) && p > 0) {
+        result.nyserda = {
+          price: p,
+          date: String(latest.date || '').slice(0, 10) || fallback.nyserda.date,
+          statewidePrice: Number(latest.new_york_statewide_average) || null,
+          sourceUrl: fallback.nyserda.sourceUrl,
+          live: true,
+        };
+      }
+    }
+
+    if (hhRes.status === 'fulfilled' && typeof hhRes.value === 'string') {
+      const html = hhRes.value;
+      const suppliers = [];
+      const rowRe =
+        /<tr[^>]*>[\s\S]*?href="([^"]*)"[^>]*class="supplier-profile-link"[^>]*>([^<]+)<\/a>[\s\S]*?supplier-city">([^<]*)<\/td>[\s\S]*?supplier-price">\$?([\d.]+)<\/td>(?:[\s\S]*?tel:[^"]*"[^>]*>([^<]*)<\/a>)?(?:[\s\S]*?href="(https?:\/\/[^"]+)"[^>]*class="website-link")?/g;
+      for (const m of html.matchAll(rowRe)) {
+        const priceNum = Number(m[4]);
+        if (!Number.isFinite(priceNum) || priceNum <= 0) continue;
+        const profPath = m[1]?.startsWith('http') ? m[1] : `https://www.gethomeheat.com${m[1] || '/prices/ny/yorktown-heights'}`;
+        suppliers.push({
+          name: m[2].trim(),
+          city: m[3].trim(),
+          price: priceNum,
+          phone: (m[5] || '').trim(),
+          website: (m[6] || '').trim(),
+          profileUrl: profPath,
+        });
+      }
+      // Fallback match if attribute order differs slightly
+      if (suppliers.length === 0) {
+        const altRe =
+          /class="supplier-profile-link"[^>]*>([^<]+)<\/a>[\s\S]*?supplier-city">([^<]*)<\/td>[\s\S]*?supplier-price">\$?([\d.]+)<\/td>/g;
+        for (const m of html.matchAll(altRe)) {
+          const priceNum = Number(m[3]);
+          if (Number.isFinite(priceNum) && priceNum > 0) {
+            suppliers.push({
+              name: m[1].trim(),
+              city: m[2].trim(),
+              price: priceNum,
+              phone: '',
+              website: '',
+              profileUrl: 'https://www.gethomeheat.com/prices/ny/yorktown-heights',
+            });
+          }
+        }
+      }
+      if (suppliers.length > 0) {
+        suppliers.sort((a, b) => a.price - b.price);
+        result.homeHeat = {
+          url: fallback.homeHeat.url,
+          reportedAt: new Date().toISOString().slice(0, 10),
+          suppliers,
+          live: true,
+        };
+      }
+    }
+
+    oilPriceCache = { ts: now, payload: result };
+    res.json(result);
+  });
+
   // Notifications & Deduplicated Alert Engine
   app.get('/api/notifications', (_req, res) => {
     const rules = db.prepare('SELECT payload_json FROM notification_rules').all().map((r) => JSON.parse(r.payload_json));

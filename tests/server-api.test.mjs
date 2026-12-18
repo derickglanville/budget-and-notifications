@@ -25,6 +25,11 @@ test('Server health, client isolation, and PIN gate verification', async () => {
   assert.equal(h.ok, true);
   assert.equal(h.helperAvailable, true);
 
+  const localOil = await fetch(`${baseUrl}/api/oil/local-prices`).then((r) => r.json());
+  assert.ok(localOil.nyserda && Number(localOil.nyserda.price) > 0);
+  assert.ok(localOil.homeHeat && Array.isArray(localOil.homeHeat.suppliers) && localOil.homeHeat.suppliers.length > 0);
+  assert.equal(localOil.homeHeat.url, 'https://www.gethomeheat.com/prices/ny/yorktown-heights');
+
   const patrick = await fetch(`${baseUrl}/api/clients/patrick`).then((r) => r.json());
   assert.equal(patrick.clientId, 'patrick');
   assert.equal(patrick.requiresPin, false);

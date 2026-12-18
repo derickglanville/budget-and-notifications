@@ -697,6 +697,80 @@ export async function runSqliteQuery(sql: string, maxRows = 250) {
   });
 }
 
+export interface OilLocalSupplierQuote {
+  name: string;
+  city: string;
+  price: number;
+  phone?: string;
+  website?: string;
+  profileUrl?: string;
+}
+
+export interface OilLocalPricesResponse {
+  nyserda: {
+    price: number;
+    date: string;
+    statewidePrice?: number | null;
+    sourceUrl: string;
+    live: boolean;
+  };
+  homeHeat: {
+    url: string;
+    reportedAt: string;
+    suppliers: OilLocalSupplierQuote[];
+    live: boolean;
+  };
+  fetchedAt: string;
+}
+
+export async function fetchOilLocalPrices(refresh = false): Promise<OilLocalPricesResponse> {
+  const defaultPayload: OilLocalPricesResponse = {
+    nyserda: {
+      price: 5.15,
+      date: '2026-12-14',
+      statewidePrice: 5.05,
+      sourceUrl: 'https://www.nyserda.ny.gov/Researchers-and-Policymakers/Energy-Prices/Home-Heating-Oil',
+      live: false,
+    },
+    homeHeat: {
+      url: 'https://www.gethomeheat.com/prices/ny/yorktown-heights',
+      reportedAt: new Date().toISOString().slice(0, 10),
+      suppliers: [
+        { name: 'Barrco Fuel', city: 'Katonah', price: 3.9, phone: '(914) 200-1224', website: 'https://barrcofuel.com/', profileUrl: 'https://www.gethomeheat.com/supplier/barrco-fuel' },
+        { name: 'Serv-All Fuel', city: 'Carmel', price: 3.93, phone: '(845) 855-3705', website: 'https://www.servallfuel.com', profileUrl: 'https://www.gethomeheat.com/supplier/serv-all-fuel' },
+        { name: 'Stormville Oil', city: 'Stormville', price: 3.93, phone: '(845) 226-3100', website: 'https://www.stormvilleoil.com', profileUrl: 'https://www.gethomeheat.com/supplier/stormville-oil' },
+        { name: 'Chrysalis Fuel', city: 'Cold Spring', price: 3.93, phone: '(845) 265-2002', website: 'https://www.chrysalisfuelinc.com', profileUrl: 'https://www.gethomeheat.com/supplier/chrysalis-fuel' },
+      ],
+      live: false,
+    },
+    fetchedAt: new Date().toISOString(),
+  };
+
+  try {
+    return await requestJson<OilLocalPricesResponse>(`/oil/local-prices${refresh ? '?refresh=1' : ''}`);
+  } catch {
+    // Fallback when running statically without local helper: try Open NY Socrata directly
+    try {
+      const nyResp = await fetch('https://data.ny.gov/resource/rc94-5y2u.json?$order=date%20DESC&$limit=1');
+      if (nyResp.ok) {
+        const rows = (await nyResp.json()) as Array<{ date?: string; lower_hudson_average_gal?: string; new_york_statewide_average?: string }>;
+        if (rows[0] && Number(rows[0].lower_hudson_average_gal) > 0) {
+          defaultPayload.nyserda = {
+            price: Number(rows[0].lower_hudson_average_gal),
+            date: String(rows[0].date || '').slice(0, 10) || defaultPayload.nyserda.date,
+            statewidePrice: Number(rows[0].new_york_statewide_average) || null,
+            sourceUrl: defaultPayload.nyserda.sourceUrl,
+            live: true,
+          };
+        }
+      }
+    } catch {
+      // Keep default baseline if offline
+    }
+    return defaultPayload;
+  }
+}
+
 export async function flushOfflineQueue(): Promise<{ flushed: number; remaining: number }> {
   const queue = await getQueuedMutations();
   let flushed = 0;
