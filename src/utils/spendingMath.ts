@@ -271,3 +271,29 @@ export function summarizeCreditCardProgress(
     rows,
   };
 }
+
+/**
+ * Matches compound search queries supporting AND (`&`, `&&`, `AND`, `+`, `,`, or spaces)
+ * and OR (`|`, `||`, or `OR`), e.g. `"Zelle & Theo"` or `"Zelle & Theo | Best Buy"`.
+ */
+export function matchesCompoundSearch(haystack: string, query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed) return true;
+  const hayLower = haystack.toLowerCase();
+
+  const orGroups = trimmed
+    .split(/\s*\|\|\s*|\s*\|\s*|\s+OR\s+/i)
+    .map((g) => g.trim())
+    .filter(Boolean);
+
+  if (orGroups.length === 0) return true;
+
+  return orGroups.some((group) => {
+    const andTerms = group
+      .split(/\s*(?:&&|&|\+|,)\s*|\s+AND\s+|\s+/i)
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    if (andTerms.length === 0) return false;
+    return andTerms.every((term) => hayLower.includes(term));
+  });
+}

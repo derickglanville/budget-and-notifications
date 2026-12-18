@@ -34,6 +34,7 @@ import { escapeCSVCell, formatUSD, toNum } from '../../utils/money.ts';
 import {
   getEffectiveCategory,
   getEffectiveKind,
+  matchesCompoundSearch,
   summarizeCreditCardProgress,
   summarizeIrregularPlan,
   summarizeSpending,
@@ -144,11 +145,11 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   }, [categories, overrides, transactions]);
 
   const descriptionOptions = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     const set = new Set<string>();
     transactions.forEach((t) => {
       if (!t.description) return;
-      if (q && !t.description.toLowerCase().includes(q)) return;
+      if (q && !matchesCompoundSearch(t.description, q)) return;
       set.add(t.description);
     });
     const sorted = Array.from(set).sort();
@@ -156,14 +157,14 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   }, [search, transactions]);
 
   const filteredTx = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     return transactions.filter((t) => {
       const effCat = getEffectiveCategory(t, overrides);
       if (catFilter !== 'ALL' && effCat !== catFilter) return false;
       if (descFilter !== 'ALL' && t.description !== descFilter) return false;
       if (q) {
-        const hay = `${t.date} ${t.description} ${effCat} ${t.kind}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = `${t.date} ${t.description} ${effCat} ${t.kind}`;
+        if (!matchesCompoundSearch(hay, q)) return false;
       }
       return true;
     });
@@ -979,7 +980,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Example: Verizon payments"
+                placeholder="Example: Zelle & Theo (or Best Buy | Exxon)"
                 className="w-full rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] py-1.5 pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
@@ -1377,7 +1378,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                               setSearch(e.target.value);
                               if (descFilter !== 'ALL') setDescFilter('ALL');
                             }}
-                            placeholder="Search (e.g. Zelle)..."
+                            placeholder="Search (e.g. Zelle & Theo)..."
                             aria-label="Search bank descriptions"
                             className="w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] py-1 pl-6 pr-2 text-[11px] font-normal dark:border-slate-700 dark:bg-slate-900"
                           />

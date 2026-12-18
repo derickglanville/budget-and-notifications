@@ -30,6 +30,7 @@ import {
   percentToGallons,
 } from '../src/utils/oilMath.ts';
 import {
+  matchesCompoundSearch,
   summarizeCreditCardProgress,
   summarizeIrregularPlan,
   summarizeSpending,
@@ -367,6 +368,9 @@ test('Spending classification excludes debt & transfers from direct spending and
 
   assert.equal(escapeCSVCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
   assert.equal(escapeHTML('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;');
+  assert.equal(matchesCompoundSearch('ZELLE TO THEODORE A GLANVILLE ON 12/18 REF # W', 'Zelle & Theo'), true);
+  assert.equal(matchesCompoundSearch('ZELLE TO PATRICK GLANVILLE', 'Zelle & Theo'), false);
+  assert.equal(matchesCompoundSearch('BEST BUY PAYMENT 261217', 'Zelle & Theo | Best Buy'), true);
 });
 
 test('summarizeCreditCardProgress computes balance totals, previous-month change, and Admin Diff', () => {
