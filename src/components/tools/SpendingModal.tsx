@@ -64,6 +64,8 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [catFilter, setCatFilter] = useState('ALL');
   const [descFilter, setDescFilter] = useState('ALL');
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [addingCatForTxId, setAddingCatForTxId] = useState<string | null>(null);
+  const [inlineRowCategoryName, setInlineRowCategoryName] = useState('');
   const [showIrregular, setShowIrregular] = useState(false);
   const [activeTab, setActiveTab] = useState<'spending' | 'cards'>('spending');
   const [cardPopout, setCardPopout] = useState(false);
@@ -582,6 +584,20 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       pushToast({ tone: 'success', title: 'Added custom category', detail: trimmed });
     } catch (err) {
       pushToast({ tone: 'error', title: 'Failed to add category', detail: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const handleCreateAndAssignRowCategory = async (tx: BankTransaction) => {
+    const trimmed = inlineRowCategoryName.trim();
+    if (!trimmed) return;
+    try {
+      const res = await addSpendingCategory(trimmed);
+      setCategories(res.categories);
+      await handleOverrideCategory(tx, trimmed);
+      setAddingCatForTxId(null);
+      setInlineRowCategoryName('');
+    } catch (err) {
+      pushToast({ tone: 'error', title: 'Failed to create category', detail: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -1408,15 +1424,63 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                             )}
                           </td>
                           <td>
-                            <select
-                              value={effCat}
-                              onChange={(e) => handleOverrideCategory(tx, e.target.value)}
-                              className="w-full max-w-[210px] rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-800"
-                            >
-                              {allCategoryOptions.map((c) => (
-                                <option key={c} value={c}>{c}</option>
-                              ))}
-                            </select>
+                            {addingCatForTxId === tx.id && tx.id ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={inlineRowCategoryName}
+                                  onChange={(e) => setInlineRowCategoryName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleCreateAndAssignRowCategory(tx);
+                                    } else if (e.key === 'Escape') {
+                                      setAddingCatForTxId(null);
+                                      setInlineRowCategoryName('');
+                                    }
+                                  }}
+                                  placeholder="New category..."
+                                  className="w-32 rounded-lg border border-emerald-500 bg-[#faf8f4] px-2 py-1 text-[11px] dark:bg-slate-900"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleCreateAndAssignRowCategory(tx)}
+                                  className="rounded-lg bg-[#1f7a4c] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#17613b]"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAddingCatForTxId(null);
+                                    setInlineRowCategoryName('');
+                                  }}
+                                  aria-label="Cancel new category"
+                                  className="rounded p-1 text-slate-400 hover:text-slate-200"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <select
+                                value={effCat}
+                                onChange={(e) => {
+                                  if (e.target.value === '__NEW__') {
+                                    setAddingCatForTxId(tx.id || null);
+                                    setInlineRowCategoryName('');
+                                    return;
+                                  }
+                                  handleOverrideCategory(tx, e.target.value);
+                                }}
+                                className="w-full max-w-[210px] rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+                              >
+                                {allCategoryOptions.map((c) => (
+                                  <option key={c} value={c}>{c}</option>
+                                ))}
+                                <option value="__NEW__">+ New category...</option>
+                              </select>
+                            )}
                           </td>
                           <td className="whitespace-nowrap text-right text-emerald-700 dark:text-emerald-300">
                             {tx.deposit ? formatUSD(tx.deposit) : '—'}
@@ -1467,21 +1531,39 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <label htmlFor="wf-top-category-filter" className="block text-[11px] font-bold text-[#4a463f] dark:text-slate-300">
-                    Category
-                  </label>
-                  <select
-                    id="wf-top-category-filter"
-                    value={catFilter}
-                    onChange={(e) => setCatFilter(e.target.value)}
-                    className="w-full rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
-                  >
-                    <option value="ALL">All ({allCategoryOptions.length})</option>
-                    {allCategoryOptions.map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+                  <div className="space-y-1">
+                    <label htmlFor="wf-top-category-filter" className="block text-[11px] font-bold text-[#4a463f] dark:text-slate-300">
+                      Category
+                    </label>
+                    <select
+                      id="wf-top-category-filter"
+                      value={catFilter}
+                      onChange={(e) => setCatFilter(e.target.value)}
+                      className="w-full rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      <option value="ALL">All ({allCategoryOptions.length})</option>
+                      {allCategoryOptions.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <form onSubmit={handleAddCategory} className="flex items-center gap-1.5">
+                    <input
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      placeholder="Add new category..."
+                      aria-label="Add new category"
+                      className="w-44 rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <button
+                      type="submit"
+                      className="touch-target inline-flex items-center gap-1 rounded-xl bg-[#1f7a4c] px-3 py-2 text-xs font-semibold text-white hover:bg-[#17613b]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Category
+                    </button>
+                  </form>
                 </div>
 
                 {renderTransactionsTable(false)}
@@ -1494,7 +1576,24 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 subtitle={`${filteredTx.length} matching rows · edits save immediately`}
                 size="full"
               >
-                {renderTransactionsTable(true)}
+                <div className="space-y-3">
+                  <form onSubmit={handleAddCategory} className="flex flex-wrap items-center justify-end gap-2">
+                    <input
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      placeholder="Add new category..."
+                      className="w-48 rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <button
+                      type="submit"
+                      className="touch-target inline-flex items-center gap-1 rounded-xl bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#17613b]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Category
+                    </button>
+                  </form>
+                  {renderTransactionsTable(true)}
+                </div>
               </Modal>
             </>
           );
