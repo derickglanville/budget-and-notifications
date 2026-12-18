@@ -119,6 +119,7 @@ export interface BillRecord {
   type: BillType | string;
   apr: string | number;
   amount: number; // Due Amount / Monthly budget amount
+  trueMinimum?: number; // Editable issuer statement minimum ($)
   previousBalance: number;
   currentBalance: number;
   proposedAmount: number;

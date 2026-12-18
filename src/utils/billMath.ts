@@ -147,6 +147,8 @@ export interface BillRowMetrics {
   utilization: number;
   recommendedAmount: number;
   withDueAmount: number;
+  trueMinimum: number | null;
+  trueMinAfterDue: number | null;
   diff: number;
   payMoreLabel: string;
   payMoreTone: 'paid' | 'met' | 'principal' | 'interest-heavy' | 'neutral';
@@ -197,6 +199,13 @@ export function calculateBillRowMetrics(
       : dueAmount;
 
   const withDueAmount = round2(Math.max(0, curBal - dueAmount));
+  const hasTrueMinimum =
+    bill.trueMinimum !== undefined &&
+    bill.trueMinimum !== null &&
+    String(bill.trueMinimum).trim() !== '' &&
+    toNum(bill.trueMinimum) > 0;
+  const trueMinimum = hasTrueMinimum ? round2(toNum(bill.trueMinimum)) : null;
+  const trueMinAfterDue = trueMinimum !== null ? round2(trueMinimum - dueAmount) : null;
   const diff = round2(curBal - prevBal);
 
   // Pay More guidance
@@ -259,6 +268,8 @@ export function calculateBillRowMetrics(
     utilization,
     recommendedAmount,
     withDueAmount,
+    trueMinimum,
+    trueMinAfterDue,
     diff,
     payMoreLabel,
     payMoreTone,

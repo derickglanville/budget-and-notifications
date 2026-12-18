@@ -590,3 +590,113 @@ test('formatBillTicker and resolveEndLabelPositions produce non-overlapping stoc
   assert.ok((placed.get('b') ?? 0) - (placed.get('a') ?? 0) >= 20);
   assert.ok((placed.get('c') ?? 0) - (placed.get('b') ?? 0) >= 20);
 });
+
+test('calculateBillRowMetrics computes trueMinimum and trueMinAfterDue and copyMonthForward preserves trueMinimum', () => {
+  const unset = calculateBillRowMetrics({
+    id: 'u1',
+    name: 'Test Card',
+    type: 'Credit Card',
+    apr: '21.74',
+    amount: 220,
+    previousBalance: 7025.01,
+    currentBalance: 6896.28,
+    proposedAmount: 0,
+    creditLimit: 17000,
+    paidAmount: 256,
+    transactionNumber: '',
+    due: '2026-12-02',
+    paidDate: '2026-12-02',
+    status: 'Paid',
+    statusTracksPaidDate: true,
+    notes: '',
+    specialNote: '',
+    observation: '',
+    hidden: false,
+  });
+  assert.equal(unset.trueMinimum, null);
+  assert.equal(unset.trueMinAfterDue, null);
+
+  const aboveMin = calculateBillRowMetrics({
+    id: 'u2',
+    name: 'Bank of America',
+    type: 'Credit Card',
+    apr: '21.74',
+    amount: 220,
+    trueMinimum: 197,
+    previousBalance: 7025.01,
+    currentBalance: 6896.28,
+    proposedAmount: 0,
+    creditLimit: 17000,
+    paidAmount: 256,
+    transactionNumber: '',
+    due: '2026-12-02',
+    paidDate: '2026-12-02',
+    status: 'Paid',
+    statusTracksPaidDate: true,
+    notes: '',
+    specialNote: '',
+    observation: '',
+    hidden: false,
+  });
+  assert.equal(aboveMin.trueMinimum, 197);
+  assert.equal(aboveMin.trueMinAfterDue, -23);
+
+  const shortOfMin = calculateBillRowMetrics({
+    id: 'u3',
+    name: 'High Min Card',
+    type: 'Credit Card',
+    apr: '28.99',
+    amount: 100,
+    trueMinimum: 135.5,
+    previousBalance: 3000,
+    currentBalance: 3000,
+    proposedAmount: 0,
+    creditLimit: 5000,
+    paidAmount: 0,
+    transactionNumber: '',
+    due: '2026-12-16',
+    paidDate: '',
+    status: 'Unpaid',
+    statusTracksPaidDate: true,
+    notes: '',
+    specialNote: '',
+    observation: '',
+    hidden: false,
+  });
+  assert.equal(shortOfMin.trueMinimum, 135.5);
+  assert.equal(shortOfMin.trueMinAfterDue, 35.5);
+
+  const nextMonth = copyMonthForward(
+    {
+      month: '2026-12',
+      monthlyBudgetFund: 5000,
+      monthlyCashUsed: 1000,
+      bills: [
+        {
+          id: 'u2',
+          name: 'Bank of America',
+          type: 'Credit Card',
+          apr: '21.74',
+          amount: 220,
+          trueMinimum: 197,
+          previousBalance: 7025.01,
+          currentBalance: 6896.28,
+          proposedAmount: 0,
+          creditLimit: 17000,
+          paidAmount: 256,
+          transactionNumber: 'TX1',
+          due: '2026-12-02',
+          paidDate: '2026-12-02',
+          status: 'Paid',
+          statusTracksPaidDate: true,
+          notes: '',
+          specialNote: '',
+          observation: '',
+          hidden: false,
+        },
+      ],
+    },
+    '2027-01'
+  );
+  assert.equal(nextMonth.bills.find((b) => b.name === 'Bank of America')?.trueMinimum, 197);
+});

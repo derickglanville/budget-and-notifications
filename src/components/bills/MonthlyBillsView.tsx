@@ -516,6 +516,11 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
         acc.prevBal += toNum(b.previousBalance);
         acc.curBal += toNum(b.currentBalance);
         acc.dueAmt += b.status === 'Paid Off' ? 0 : toNum(b.amount);
+        if (m.trueMinimum !== null) {
+          acc.trueMin += m.trueMinimum;
+          acc.trueMinAfterDue += m.trueMinAfterDue ?? 0;
+          acc.hasAnyTrueMin = true;
+        }
         acc.paidAmt += toNum(b.paidAmount);
         acc.proposed += toNum(b.proposedAmount);
         acc.estInterest += m.effectiveInterest;
@@ -524,7 +529,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
         acc.avail += m.availableCredit;
         return acc;
       },
-      { prevBal: 0, curBal: 0, dueAmt: 0, paidAmt: 0, proposed: 0, estInterest: 0, estPrincipal: 0, limit: 0, avail: 0 }
+      { prevBal: 0, curBal: 0, dueAmt: 0, trueMin: 0, trueMinAfterDue: 0, hasAnyTrueMin: false, paidAmt: 0, proposed: 0, estInterest: 0, estPrincipal: 0, limit: 0, avail: 0 }
     );
   }, [visibleBills]);
 
@@ -551,6 +556,8 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             <th className="sticky left-0 z-20 min-w-[140px]">Bill</th>
             <th title="Sorted chronologically by Due Date ascending">Due ▴</th>
             <th className="text-right">Due $</th>
+            <th className="text-right" title="Editable issuer statement minimum payment ($)">True Min $</th>
+            <th className="text-right" title="True Min $ minus Due $ (negative = Due $ exceeds statement minimum)">True Min $ After Due</th>
             <th className="text-right">Paid $</th>
             <th>Status</th>
             <th>Paid Dt</th>
@@ -642,6 +649,36 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     onChange={(val) => updateBillField(bill.id, { amount: val })}
                     className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right font-semibold dark:border-slate-700 dark:bg-slate-800"
                   />
+                </td>
+                <td className="text-right">
+                  <CurrencyCellInput
+                    ariaLabel={`${bill.name} True Minimum`}
+                    value={bill.trueMinimum ?? 0}
+                    onChange={(val) => updateBillField(bill.id, { trueMinimum: val })}
+                    className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </td>
+                <td
+                  className={`text-right font-semibold whitespace-nowrap ${
+                    m.trueMinAfterDue === null
+                      ? 'text-[#8c877c]'
+                      : m.trueMinAfterDue <= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                  title={
+                    m.trueMinimum !== null && m.trueMinAfterDue !== null
+                      ? `True Min (${formatUSD(m.trueMinimum)}) − Due (${formatUSD(bill.amount)}) = ${
+                          m.trueMinAfterDue > 0 ? `+${formatUSD(m.trueMinAfterDue)}` : formatUSD(m.trueMinAfterDue)
+                        }`
+                      : 'Enter True Min $ to compare against Due $'
+                  }
+                >
+                  {m.trueMinAfterDue === null
+                    ? '—'
+                    : m.trueMinAfterDue > 0
+                    ? `+${formatUSD(m.trueMinAfterDue)}`
+                    : formatUSD(m.trueMinAfterDue)}
                 </td>
                 <td className="text-right">
                   <CurrencyCellInput
@@ -837,6 +874,22 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             </td>
             <td />
             <td className="text-right">{formatUSD(gridTotals.dueAmt)}</td>
+            <td className="text-right">{gridTotals.hasAnyTrueMin ? formatUSD(gridTotals.trueMin) : '—'}</td>
+            <td
+              className={`text-right ${
+                !gridTotals.hasAnyTrueMin
+                  ? ''
+                  : gridTotals.trueMinAfterDue <= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {!gridTotals.hasAnyTrueMin
+                ? '—'
+                : gridTotals.trueMinAfterDue > 0
+                ? `+${formatUSD(gridTotals.trueMinAfterDue)}`
+                : formatUSD(round2(gridTotals.trueMinAfterDue))}
+            </td>
             <td className="text-right">{formatUSD(gridTotals.paidAmt)}</td>
             <td colSpan={4} />
             <td className="text-right">{formatUSD(gridTotals.prevBal)}</td>
@@ -1324,6 +1377,21 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                               value={currentMobileBill.amount}
                               onChange={(val) => updateBillField(currentMobileBill.id, { amount: val })}
                               className="mt-0.5 w-full rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 text-sm font-bold tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#6b675e]">
+                              True Min $ {m.trueMinAfterDue !== null && (
+                                <span className={m.trueMinAfterDue <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                                  (After Due: {m.trueMinAfterDue > 0 ? `+${formatUSD(m.trueMinAfterDue)}` : formatUSD(m.trueMinAfterDue)})
+                                </span>
+                              )}
+                            </label>
+                            <CurrencyCellInput
+                              ariaLabel="Mobile True Minimum"
+                              value={currentMobileBill.trueMinimum ?? 0}
+                              onChange={(val) => updateBillField(currentMobileBill.id, { trueMinimum: val })}
+                              className="mt-0.5 w-full rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 text-sm tabular-nums dark:border-slate-700 dark:bg-slate-900"
                             />
                           </div>
                           <div>
