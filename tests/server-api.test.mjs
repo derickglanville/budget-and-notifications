@@ -190,7 +190,7 @@ test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids
   const wb1 = XLSX.utils.book_new();
   const ws1 = XLSX.utils.aoa_to_sheet([
     ['Date', 'Description', 'Deposit', 'Deduct', 'Balance'],
-    ['12/18/26', `TEST MARKET ${marker}`, '', '$45.50', '$1,200.00'],
+    [46374, `TEST MARKET ${marker}`, '', '$45.50', '$1,200.00'],
   ]);
   XLSX.utils.book_append_sheet(wb1, ws1, 'Wells Fargo');
   const b64_1 = XLSX.write(wb1, { type: 'base64', bookType: 'xlsx' });
@@ -198,8 +198,8 @@ test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids
   const wb2 = XLSX.utils.book_new();
   const ws2 = XLSX.utils.aoa_to_sheet([
     ['Date', 'Description', 'Deposit', 'Deduct', 'Balance'],
-    ['12/19/26', `TEST LATEST ${marker}`, '', '$12.34', '$1,187.66'],
-    ['12/18/26', `TEST MARKET ${marker}`, '', '$45.50', '$1,200.00'],
+    [46375, `TEST LATEST ${marker}`, '', '$12.34', '$1,187.66'],
+    [46374, `TEST MARKET ${marker}`, '', '$45.50', '$1,200.00'],
   ]);
   XLSX.utils.book_append_sheet(wb2, ws2, 'Wells Fargo');
   const b64_2 = XLSX.write(wb2, { type: 'base64', bookType: 'xlsx' });

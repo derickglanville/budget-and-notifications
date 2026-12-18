@@ -84,9 +84,14 @@ function parseFlexibleDateClient(val: unknown): string {
     return `${y}-${m}-${d}`;
   }
   if (typeof val === 'number' && Number.isFinite(val)) {
-    const parsed = XLSX.SSF.parse_date_code(val);
+    const xlsxAny = XLSX as unknown as { SSF?: { parse_date_code?: (n: number) => { y: number; m: number; d: number } }; default?: { SSF?: { parse_date_code?: (n: number) => { y: number; m: number; d: number } } } };
+    const parsed = (xlsxAny.SSF || xlsxAny.default?.SSF)?.parse_date_code?.(val);
     if (parsed && parsed.y >= 1990 && parsed.y <= 2100) {
       return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    }
+    if (val >= 61 && val < 80000) {
+      const dt = new Date(Date.UTC(1899, 11, 30) + Math.trunc(val) * 86400000);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
     }
   }
   const s = String(val).trim();

@@ -5,6 +5,8 @@ import * as XLSX from 'xlsx';
 import { getDb, BACKUP_DIR } from './db.mjs';
 import { computeTransactionId } from './seed.mjs';
 
+const xlsxLib = XLSX.default || XLSX;
+
 export function classifyBankTransaction(description, deposit, deduct) {
   const desc = String(description || '').toUpperCase();
   const isOutflow = deduct !== null && deduct !== undefined && Number(deduct) < 0;
@@ -68,9 +70,13 @@ function parseFlexibleDate(val) {
     return `${y}-${m}-${d}`;
   }
   if (typeof val === 'number' && Number.isFinite(val)) {
-    const parsed = XLSX.SSF.parse_date_code(val);
+    const parsed = xlsxLib?.SSF?.parse_date_code?.(val);
     if (parsed && parsed.y >= 1990 && parsed.y <= 2100) {
       return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    }
+    if (val >= 61 && val < 80000) {
+      const dt = new Date(Date.UTC(1899, 11, 30) + Math.trunc(val) * 86400000);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
     }
   }
   const s = String(val).trim();
