@@ -240,3 +240,32 @@ test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids
     db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
   }
 });
+
+test('POST /api/helper/import-checking-csv routes negative amounts in 3-col CSV into deduct (spending) and returns outcome', async () => {
+  const { getDb } = await import('../server/db.mjs');
+  const db = getDb();
+  const marker = String(Date.now());
+  const csvText = `Date,Description,Amount\n12/18/2026,TEST CAFE ${marker},-24.50\n12/18/2026,TEST PAYROLL ${marker},500.00\n`;
+
+  try {
+    const res = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csvText, fileName: `Checking-${marker}.csv` }),
+    }).then((r) => r.json());
+    assert.equal(res.status, 'synced');
+    assert.equal(res.insertedCount, 2);
+    assert.equal(res.latestDate, '2026-12-18');
+    assert.ok(res.message.includes('Imported 2 new posted rows'));
+
+    const cafeRow = db
+      .prepare('SELECT deposit, deduct, kind FROM spending_transactions WHERE description = ?')
+      .get(`TEST CAFE ${marker}`);
+    assert.equal(cafeRow.deposit, null);
+    assert.equal(cafeRow.deduct, -24.5);
+    assert.equal(cafeRow.kind, 'spending');
+  } finally {
+    db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
+    db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
+  }
+});

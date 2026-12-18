@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -51,11 +51,14 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [lastImport, setLastImport] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [importingKind, setImportingKind] = useState<'xlsx' | 'csv' | null>(null);
+  const [recentImportSource, setRecentImportSource] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<{
     state: 'uploading' | 'success' | 'info' | 'error';
     title: string;
     detail: string;
   } | null>(null);
+  const xlsxInputRef = useRef<HTMLInputElement | null>(null);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
@@ -604,6 +607,11 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         `${res.insertedCount} new posted rows added (${res.retainedCount} total retained${res.latestDate ? `, latest ${res.latestDate}` : ''}).`;
       setImportStatus({ state: isDup ? 'info' : 'success', title, detail });
       pushToast({ tone: isDup ? 'info' : 'success', title, detail });
+      setRecentImportSource(res.sourceFilename || file.name);
+      setActiveTab('spending');
+      setSearch('');
+      setCatFilter('ALL');
+      setDescFilter('ALL');
       const targetMonth = res.latestDate && scope === 'month' ? res.latestDate.slice(0, 7) : month;
       if (targetMonth !== month) setMonth(targetMonth);
       await loadData(targetMonth, scope);
@@ -636,6 +644,11 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         `${res.insertedCount} new rows uploaded (${res.updatedCount ?? 0} existing matched, ${res.retainedCount} total${res.latestDate ? `, latest ${res.latestDate}` : ''}).`;
       setImportStatus({ state: isDup ? 'info' : 'success', title, detail });
       pushToast({ tone: isDup ? 'info' : 'success', title, detail });
+      setRecentImportSource(res.sourceFilename || file.name);
+      setActiveTab('spending');
+      setSearch('');
+      setCatFilter('ALL');
+      setDescFilter('ALL');
       const targetMonth = res.latestDate && scope === 'month' ? res.latestDate.slice(0, 7) : month;
       if (targetMonth !== month) setMonth(targetMonth);
       await loadData(targetMonth, scope);
@@ -736,9 +749,23 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
-            <label
-              className={`touch-target inline-flex items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800 ${
-                importingKind ? 'cursor-wait opacity-60' : 'cursor-pointer hover:bg-[#efece4]'
+            <input
+              ref={xlsxInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              disabled={importingKind !== null}
+              onChange={handleXlsxUpload}
+              className="sr-only"
+            />
+            <button
+              type="button"
+              disabled={importingKind !== null}
+              onClick={() => {
+                if (xlsxInputRef.current) xlsxInputRef.current.value = '';
+                xlsxInputRef.current?.click();
+              }}
+              className={`touch-target inline-flex items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold hover:bg-[#efece4] dark:border-slate-700 dark:bg-slate-800 ${
+                importingKind ? 'cursor-wait opacity-60' : ''
               }`}
             >
               {importingKind === 'xlsx' ? (
@@ -747,17 +774,25 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
               )}
               {importingKind === 'xlsx' ? 'Importing (.xlsx)...' : 'Import Budget (.xlsx)'}
-              <input
-                type="file"
-                accept=".xlsx,.xls"
-                disabled={importingKind !== null}
-                onChange={handleXlsxUpload}
-                className="hidden"
-              />
-            </label>
-            <label
-              className={`touch-target inline-flex items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800 ${
-                importingKind ? 'cursor-wait opacity-60' : 'cursor-pointer hover:bg-[#efece4]'
+            </button>
+
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv"
+              disabled={importingKind !== null}
+              onChange={handleCsvUpload}
+              className="sr-only"
+            />
+            <button
+              type="button"
+              disabled={importingKind !== null}
+              onClick={() => {
+                if (csvInputRef.current) csvInputRef.current.value = '';
+                csvInputRef.current?.click();
+              }}
+              className={`touch-target inline-flex items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold hover:bg-[#efece4] dark:border-slate-700 dark:bg-slate-800 ${
+                importingKind ? 'cursor-wait opacity-60' : ''
               }`}
             >
               {importingKind === 'csv' ? (
@@ -766,14 +801,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 <Upload className="h-3.5 w-3.5 text-[#1f7a4c]" />
               )}
               {importingKind === 'csv' ? 'Importing CSV...' : 'Import Checking CSV'}
-              <input
-                type="file"
-                accept=".csv"
-                disabled={importingKind !== null}
-                onChange={handleCsvUpload}
-                className="hidden"
-              />
-            </label>
+            </button>
             <button
               type="button"
               onClick={() => setShowIrregular((s) => !s)}
@@ -793,45 +821,64 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
           </div>
         </div>
 
-        {/* In-Modal Import Progress & Final Status Banner */}
-        {importStatus && (
-          <div
-            role="status"
-            className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
-              importStatus.state === 'error'
-                ? 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
-                : importStatus.state === 'success'
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                : importStatus.state === 'uploading'
-                ? 'border-cyan-300 bg-cyan-50 text-cyan-900 dark:border-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-200'
-                : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
-            }`}
-          >
-            <div className="flex items-start gap-2">
-              {importStatus.state === 'uploading' ? (
-                <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
-              ) : importStatus.state === 'success' ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-              ) : (
-                <Info className="mt-0.5 h-4 w-4 shrink-0" />
-              )}
-              <div>
-                <div className="font-bold">{importStatus.title}</div>
-                <div className="mt-0.5 opacity-90">{importStatus.detail}</div>
+        {/* Always-Visible Import Progress & Outcome Status Bar */}
+        {(() => {
+          const activeBanner = importStatus || (
+            lastImport
+              ? {
+                  state: (lastImport.status === 'failed' ? 'error' : 'info') as 'error' | 'info',
+                  title:
+                    lastImport.status === 'failed'
+                      ? 'Last Import Attempt Failed'
+                      : `Last Import Outcome (${formatDateTimeNY(lastImport.finished_at)})`,
+                  detail: lastImport.message || `${lastImport.record_count ?? 0} rows processed`,
+                }
+              : {
+                  state: 'info' as const,
+                  title: 'Ready for Import',
+                  detail: 'Choose Import Budget (.xlsx) or Import Checking CSV above — status and uploaded rows appear here immediately.',
+                }
+          );
+
+          return (
+            <div
+              role="status"
+              className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2 text-xs ${
+                activeBanner.state === 'error'
+                  ? 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                  : activeBanner.state === 'success'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                  : activeBanner.state === 'uploading'
+                  ? 'border-cyan-300 bg-cyan-50 text-cyan-900 dark:border-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-200'
+                  : 'border-[#dcd8ce] bg-[#efece4] text-[#4a463f] dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                {activeBanner.state === 'uploading' ? (
+                  <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-cyan-600 dark:text-cyan-300" />
+                ) : activeBanner.state === 'success' ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#1f7a4c] dark:text-teal-400" />
+                )}
+                <div>
+                  <div className="font-bold">{activeBanner.title}</div>
+                  <div className="mt-0.5 opacity-90">{activeBanner.detail}</div>
+                </div>
               </div>
+              {importStatus && importStatus.state !== 'uploading' && (
+                <button
+                  type="button"
+                  onClick={() => setImportStatus(null)}
+                  aria-label="Dismiss import status"
+                  className="rounded p-0.5 opacity-70 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-            {importStatus.state !== 'uploading' && (
-              <button
-                type="button"
-                onClick={() => setImportStatus(null)}
-                aria-label="Dismiss import status"
-                className="rounded p-0.5 opacity-70 hover:opacity-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-        )}
+          );
+        })()}
 
         {/* Sub-tabs: Spending & Categorization vs Credit-card progress */}
         <div className="flex flex-wrap gap-2 border-b border-[#e3dfd4] pb-2.5 dark:border-slate-800">
@@ -1336,16 +1383,18 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 <th className="text-right">Balance</th>
                 <th>Category (Editable)</th>
                 <th>Kind</th>
+                <th>Source</th>
               </tr>
             </thead>
             <tbody className="tabular-nums">
               {filteredTx.slice(0, 400).map((tx, i) => {
                 const effCat = getEffectiveCategory(tx, overrides);
                 const effKind = getEffectiveKind(tx, effCat);
+                const isNewImport = Boolean(recentImportSource && tx.sourceFile === recentImportSource);
                 return (
-                  <tr key={tx.id || i}>
+                  <tr key={tx.id || i} className={isNewImport ? 'bg-emerald-500/10' : ''}>
                     <td className="whitespace-nowrap">{formatDateNY(tx.date)}</td>
-                    <td className="max-w-[360px] truncate font-medium" title={tx.description}>
+                    <td className="max-w-[340px] truncate font-medium" title={tx.description}>
                       {tx.description}
                     </td>
                     <td className="text-right text-emerald-700 dark:text-emerald-300">
@@ -1370,6 +1419,14 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                       <span className="rounded bg-[#edeae2] px-1.5 py-0.5 text-[10px] font-semibold uppercase dark:bg-slate-800">
                         {effKind}
                       </span>
+                    </td>
+                    <td className="max-w-[150px] truncate text-[10.5px] text-[#6b675e] dark:text-slate-400" title={tx.sourceFile || 'Imported'}>
+                      {isNewImport && (
+                        <span className="mr-1 rounded bg-emerald-500/20 px-1 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                          NEW
+                        </span>
+                      )}
+                      {tx.sourceFile || '—'}
                     </td>
                   </tr>
                 );

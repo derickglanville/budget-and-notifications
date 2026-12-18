@@ -428,25 +428,51 @@ export function createApp() {
 
   // Home Helper Import endpoints
   app.post('/api/helper/import-checking-csv', (req, res) => {
+    const startedAt = new Date().toISOString();
+    const { csvText, fileName } = req.body || {};
+    const safeName = fileName || 'Checking.csv';
     try {
-      const { csvText, fileName } = req.body || {};
       if (!csvText) return res.status(400).json({ error: 'No CSV content provided.' });
-      const result = importCheckingCsvContent(csvText, fileName || 'Checking.csv');
+      const result = importCheckingCsvContent(csvText, safeName);
+      console.log(`[import] checking-csv "${safeName}" -> ${result.status}: ${result.message}`);
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: err.message });
+      const msg = err?.message || 'CSV import failed';
+      console.error(`[import] checking-csv "${safeName}" failed:`, msg);
+      try {
+        db.prepare(`
+          INSERT INTO job_runs (id, job_name, status, source_signature, record_count, message, started_at, finished_at)
+          VALUES (?, 'checking-csv-import', 'failed', ?, 0, ?, ?, ?)
+        `).run(crypto.randomUUID(), safeName, `${safeName}: ${msg}`, startedAt, new Date().toISOString());
+      } catch {
+        // ignore log error
+      }
+      res.status(400).json({ error: msg });
     }
   });
 
   app.post('/api/helper/import-budget-xlsx', (req, res) => {
+    const startedAt = new Date().toISOString();
+    const { base64, fileName } = req.body || {};
+    const safeName = fileName || 'Budget-New.xlsx';
     try {
-      const { base64, fileName } = req.body || {};
       if (!base64) return res.status(400).json({ error: 'No workbook data provided.' });
       const buf = Buffer.from(base64, 'base64');
-      const result = importBudgetWorkbookBuffer(buf, fileName || 'Budget-New.xlsx');
+      const result = importBudgetWorkbookBuffer(buf, safeName);
+      console.log(`[import] budget-xlsx "${safeName}" -> ${result.status}: ${result.message}`);
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: err.message });
+      const msg = err?.message || 'Workbook import failed';
+      console.error(`[import] budget-xlsx "${safeName}" failed:`, msg);
+      try {
+        db.prepare(`
+          INSERT INTO job_runs (id, job_name, status, source_signature, record_count, message, started_at, finished_at)
+          VALUES (?, 'budget-xlsx-import', 'failed', ?, 0, ?, ?, ?)
+        `).run(crypto.randomUUID(), safeName, `${safeName}: ${msg}`, startedAt, new Date().toISOString());
+      } catch {
+        // ignore log error
+      }
+      res.status(400).json({ error: msg });
     }
   });
 
@@ -710,12 +736,21 @@ export function createApp() {
     });
   });
 
-  // Serve built static frontend when dist exists
+  // Serve built static frontend when dist exists (never cache index.html or sw.js)
   const distDir = path.join(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('version.json')) {
+            res.setHeader('Cache-Control', 'no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) return next();
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

@@ -11,6 +11,11 @@ import type {
   SpendingPlanItem,
 } from '../types/index.ts';
 import { idbGet, idbSet, enqueueOfflineMutation, getQueuedMutations, clearQueuedMutation } from '../utils/idb.ts';
+import {
+  getLocalBrowserSpendingData,
+  parseAndStoreBudgetXlsxLocally,
+  parseAndStoreCheckingCsvLocally,
+} from '../utils/spendingImport.ts';
 import { getFirebaseClients } from './firebaseClient.ts';
 import {
   firestoreFetchAdminMonth,
@@ -407,14 +412,17 @@ export async function fetchSpendingData(month: string, scope: 'month' | '12m' | 
       lastImport: { job_name: string; finished_at: string; message: string; source_signature: string; record_count: number } | null;
     }>(`/admin/spending?month=${encodeURIComponent(month)}&scope=${scope}`);
   } catch (err) {
-    if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED' && isCloudSignedIn()) {
-      const meta = await firestoreFetchSpendingMeta(month);
+    if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
+      const local = await getLocalBrowserSpendingData(month, scope);
+      const meta = isCloudSignedIn()
+        ? await firestoreFetchSpendingMeta(month).catch(() => ({ categories: [], overrides: {}, spendingPlan: { month, items: [] } }))
+        : { categories: [], overrides: {}, spendingPlan: { month, items: [] } };
       return {
-        transactions: [],
+        transactions: local.transactions,
         categories: meta.categories,
         overrides: meta.overrides,
         spendingPlan: meta.spendingPlan,
-        lastImport: null,
+        lastImport: local.lastImport,
       };
     }
     throw err;
@@ -472,35 +480,51 @@ export async function saveSpendingPlan(month: string, items: SpendingPlanItem[])
 }
 
 export async function importCheckingCsv(csvText: string, fileName: string) {
-  return requestJson<{
-    status: string;
-    message?: string;
-    sourceFilename: string;
-    insertedCount: number;
-    updatedCount?: number;
-    retainedCount: number;
-    latestDate?: string | null;
-    importedAt?: string;
-  }>('/helper/import-checking-csv', {
-    method: 'POST',
-    body: JSON.stringify({ csvText, fileName }),
-  });
+  try {
+    return await requestJson<{
+      status: string;
+      message?: string;
+      sourceFilename: string;
+      insertedCount: number;
+      updatedCount?: number;
+      retainedCount: number;
+      latestDate?: string | null;
+      importedAt?: string;
+      localFallback?: boolean;
+    }>('/helper/import-checking-csv', {
+      method: 'POST',
+      body: JSON.stringify({ csvText, fileName }),
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
+      return parseAndStoreCheckingCsvLocally(csvText, fileName);
+    }
+    throw err;
+  }
 }
 
 export async function importBudgetWorkbook(base64: string, fileName: string) {
-  return requestJson<{
-    status: string;
-    message?: string;
-    sourceFilename: string;
-    insertedCount: number;
-    updatedCount?: number;
-    retainedCount: number;
-    latestDate?: string | null;
-    importedAt?: string;
-  }>('/helper/import-budget-xlsx', {
-    method: 'POST',
-    body: JSON.stringify({ base64, fileName }),
-  });
+  try {
+    return await requestJson<{
+      status: string;
+      message?: string;
+      sourceFilename: string;
+      insertedCount: number;
+      updatedCount?: number;
+      retainedCount: number;
+      latestDate?: string | null;
+      importedAt?: string;
+      localFallback?: boolean;
+    }>('/helper/import-budget-xlsx', {
+      method: 'POST',
+      body: JSON.stringify({ base64, fileName }),
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
+      return parseAndStoreBudgetXlsxLocally(base64, fileName);
+    }
+    throw err;
+  }
 }
 
 export async function fetchMediaBlob(id: string) {

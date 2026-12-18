@@ -171,21 +171,27 @@ export function importCheckingCsvContent(csvText, sourceFilename = 'Checking.csv
     let deduct = null;
     let balance = null;
 
-    if (cols.length >= 5 && (cols[2] === '*' || cols[2] === '')) {
-      const amt = Number(String(cols[1]).replace(/[$,]/g, ''));
+    const secondIsNum = parseMoneyCell(cols[1]) !== null && isNaN(Number(cols[1])) === false || /^[-+$(\d,.\s)]+$/.test(String(cols[1] || ''));
+    if (cols.length >= 4 && (cols[2] === '*' || cols[2] === '' || secondIsNum)) {
+      const amt = parseMoneyCell(cols[1]);
       description = cols[4] || cols[3] || '';
-      if (Number.isFinite(amt)) {
+      if (amt !== null) {
         if (amt >= 0) deposit = amt;
         else deduct = amt;
       }
+      const maybeBal = cols.length >= 6 ? parseMoneyCell(cols[5]) : null;
+      if (maybeBal !== null) balance = maybeBal;
     } else {
       description = cols[1] || '';
-      const d1 = Number(String(cols[2] || '').replace(/[$,]/g, ''));
-      const d2 = Number(String(cols[3] || '').replace(/[$,]/g, ''));
-      const b = Number(String(cols[4] || '').replace(/[$,]/g, ''));
-      if (cols[2] && Number.isFinite(d1)) deposit = d1;
-      if (cols[3] && Number.isFinite(d2)) deduct = d2 > 0 ? -d2 : d2;
-      if (cols[4] && Number.isFinite(b)) balance = b;
+      const amt1 = parseMoneyCell(cols[2]);
+      const amt2 = parseMoneyCell(cols[3]);
+      const b = parseMoneyCell(cols[4]);
+      if (amt1 !== null) {
+        if (amt1 < 0) deduct = amt1;
+        else deposit = amt1;
+      }
+      if (amt2 !== null) deduct = amt2 > 0 ? -amt2 : amt2;
+      if (b !== null) balance = b;
     }
 
     if (!description) continue;
