@@ -106,7 +106,7 @@ function parseFlexibleDateClient(val: unknown): string {
 
 function parseMoneyCellClient(val: unknown): number | null {
   if (val === null || val === undefined || val === '') return null;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'number') return Number.isFinite(val) ? Math.round(val * 100) / 100 : null;
   const raw = String(val).trim();
   if (!raw) return null;
   const isParensNeg = /^\(.*\)$/.test(raw);
@@ -114,7 +114,250 @@ function parseMoneyCellClient(val: unknown): number | null {
   if (!cleaned) return null;
   const num = Number(cleaned);
   if (!Number.isFinite(num)) return null;
-  return isParensNeg && num > 0 ? -num : num;
+  const signed = isParensNeg && num > 0 ? -num : num;
+  return Math.round(signed * 100) / 100;
+}
+
+function isExcelFormulaErrorClient(raw: string): boolean {
+  return /^#(VALUE|REF|NAME|DIV\/0|NUM|N\/A|NULL|SPILL|CALC)!?\??$/i.test(raw.trim());
+}
+
+function isPureNumericLikeClient(val: unknown): boolean {
+  if (typeof val === 'number') return Number.isFinite(val);
+  const raw = String(val ?? '').trim();
+  if (!raw) return false;
+  const cleaned = raw.replace(/[$,()%\s]/g, '');
+  if (!cleaned || !/[0-9]/.test(cleaned)) return false;
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned);
+}
+
+function isAlphabeticDescriptionTextClient(val: unknown): boolean {
+  if (val === null || val === undefined) return false;
+  if (typeof val === 'number' || typeof val === 'boolean' || val instanceof Date) return false;
+  const raw = String(val).trim();
+  if (!raw || isExcelFormulaErrorClient(raw) || isPureNumericLikeClient(raw)) return false;
+  if (parseFlexibleDateClient(raw)) return false;
+  return /[A-Za-z]{2,}/.test(raw);
+}
+
+function sanitizeCategoryNameClient(val: unknown): string {
+  if (val === null || val === undefined || typeof val === 'number' || typeof val === 'boolean' || val instanceof Date) {
+    return '';
+  }
+  const raw = String(val).trim();
+  if (!raw || isExcelFormulaErrorClient(raw) || isPureNumericLikeClient(raw)) return '';
+  if (parseFlexibleDateClient(raw)) return '';
+  return /[A-Za-z]/.test(raw) ? raw : '';
+}
+
+interface DetectedBudgetLayout {
+  headerIdx: number;
+  dateCol: number;
+  descCol: number;
+  depositCol: number;
+  deductCol: number;
+  amountCol: number;
+  balanceCol: number;
+  categoryCol: number;
+}
+
+function detectBudgetSheetLayoutClient(rows: unknown[][]): DetectedBudgetLayout {
+  const scanLimit = Math.min(rows.length, 40);
+  let bestHeaderIdx = -1;
+  let bestScore = -Infinity;
+  let bestMap: Omit<DetectedBudgetLayout, 'headerIdx'> | null = null;
+
+  const mapRowHeaders = (row: unknown[]): Omit<DetectedBudgetLayout, 'headerIdx'> => {
+    const cells = row.map((c) => String(c ?? '').trim().toLowerCase());
+    const findIdx = (re: RegExp, exclude = new Set<number>()) =>
+      cells.findIndex((c, idx) => !exclude.has(idx) && Boolean(c) && re.test(c));
+
+    const dateCol = findIdx(/^(trans(?:action)?\s*)?date$|^posted(?:\s*date)?$|\bdate\b/i);
+    const used = new Set(dateCol >= 0 ? [dateCol] : []);
+    const balanceCol = findIdx(/\bbal(?:ance)?\b/i, used);
+    if (balanceCol >= 0) used.add(balanceCol);
+    const depositCol = findIdx(/deposit|credit|\binflow\b/i, used);
+    if (depositCol >= 0) used.add(depositCol);
+    const deductCol = findIdx(/deduct|withdraw|debit|outflow|expense/i, used);
+    if (deductCol >= 0) used.add(deductCol);
+    const amountCol = findIdx(/^(?:amount|amt)$/i, used);
+    if (amountCol >= 0) used.add(amountCol);
+    const descCol = findIdx(
+      /(?:desc|description|merchant|payee|vendor|memo|details?|narrative|particulars|transaction(?:\s+(?:name|details?))?)/i,
+      used
+    );
+    if (descCol >= 0) used.add(descCol);
+    const categoryCol = findIdx(/^cat(?:egor(?:y|ies))?$|\bcategory\b/i, used);
+
+    return { dateCol, descCol, depositCol, deductCol, amountCol, balanceCol, categoryCol };
+  };
+
+  for (let h = 0; h < scanLimit; h++) {
+    const row = rows[h];
+    if (!Array.isArray(row) || row.length < 2) continue;
+    const m = mapRowHeaders(row);
+    const moneyColsCount =
+      (m.depositCol >= 0 ? 1 : 0) +
+      (m.deductCol >= 0 ? 1 : 0) +
+      (m.amountCol >= 0 ? 1 : 0) +
+      (m.balanceCol >= 0 ? 1 : 0);
+    if (m.dateCol < 0 || (m.descCol < 0 && moneyColsCount === 0)) continue;
+
+    let score = 20 + moneyColsCount * 10 + (m.descCol >= 0 ? 25 : 0) + (m.categoryCol >= 0 ? 5 : 0);
+    let checked = 0;
+    let dateHits = 0;
+    let textDescHits = 0;
+    let badNumericDescHits = 0;
+    let moneyHits = 0;
+
+    for (let rIdx = h + 1; rIdx < rows.length && checked < 15; rIdx++) {
+      const dr = rows[rIdx];
+      if (!Array.isArray(dr) || dr.every((v) => v === null || v === undefined || String(v).trim() === '')) continue;
+      checked++;
+      if (parseFlexibleDateClient(dr[m.dateCol])) dateHits++;
+      if (m.descCol >= 0) {
+        if (isAlphabeticDescriptionTextClient(dr[m.descCol])) textDescHits++;
+        else if (isPureNumericLikeClient(dr[m.descCol])) badNumericDescHits++;
+      }
+      const hasMoney =
+        (m.depositCol >= 0 && parseMoneyCellClient(dr[m.depositCol]) !== null) ||
+        (m.deductCol >= 0 && parseMoneyCellClient(dr[m.deductCol]) !== null) ||
+        (m.amountCol >= 0 && parseMoneyCellClient(dr[m.amountCol]) !== null) ||
+        (m.balanceCol >= 0 && parseMoneyCellClient(dr[m.balanceCol]) !== null);
+      if (hasMoney) moneyHits++;
+    }
+
+    score += dateHits * 8 + textDescHits * 10 + moneyHits * 4 - badNumericDescHits * 15;
+    if (score > bestScore) {
+      bestScore = score;
+      bestHeaderIdx = h;
+      bestMap = m;
+    }
+  }
+
+  const cols: Omit<DetectedBudgetLayout, 'headerIdx'> = bestMap || {
+    dateCol: -1,
+    descCol: -1,
+    depositCol: -1,
+    deductCol: -1,
+    amountCol: -1,
+    balanceCol: -1,
+    categoryCol: -1,
+  };
+
+  const sampleRows: unknown[][] = [];
+  const sampleStart = bestHeaderIdx >= 0 ? bestHeaderIdx + 1 : 0;
+  for (let i = sampleStart; i < rows.length && sampleRows.length < 40; i++) {
+    const r = rows[i];
+    if (!Array.isArray(r) || r.length < 2) continue;
+    const hasDate =
+      cols.dateCol >= 0
+        ? Boolean(parseFlexibleDateClient(r[cols.dateCol]))
+        : r.some((c) => Boolean(parseFlexibleDateClient(c)));
+    const hasMoney = r.some(
+      (c) => typeof c === 'number' || (typeof c === 'string' && parseMoneyCellClient(c) !== null)
+    );
+    if (hasDate && hasMoney) sampleRows.push(r);
+  }
+
+  if (sampleRows.length > 0) {
+    const maxCols = Math.max(...sampleRows.map((r) => r.length));
+    const dateHitsForCol = (col: number) =>
+      col >= 0 ? sampleRows.filter((r) => Boolean(parseFlexibleDateClient(r[col]))).length : 0;
+    if (cols.dateCol < 0 || dateHitsForCol(cols.dateCol) < Math.max(1, Math.floor(sampleRows.length * 0.3))) {
+      let bestDateCol = -1;
+      let bestDateHits = 0;
+      for (let c = 0; c < maxCols; c++) {
+        const hits = dateHitsForCol(c);
+        if (hits > bestDateHits) {
+          bestDateHits = hits;
+          bestDateCol = c;
+        }
+      }
+      if (bestDateCol >= 0) cols.dateCol = bestDateCol;
+    }
+
+    const descStatsForCol = (col: number) => {
+      if (col < 0) return { nonEmpty: 0, textCount: 0, numericCount: 0, unique: 0, avgLen: 0 };
+      let nonEmpty = 0;
+      let textCount = 0;
+      let numericCount = 0;
+      let totalLen = 0;
+      const uniq = new Set<string>();
+      for (const r of sampleRows) {
+        const v = r[col];
+        if (v === null || v === undefined || String(v).trim() === '') continue;
+        nonEmpty++;
+        if (isAlphabeticDescriptionTextClient(v)) {
+          const s = String(v).trim();
+          textCount++;
+          totalLen += s.length;
+          uniq.add(s.toUpperCase());
+        } else if (isPureNumericLikeClient(v) || parseFlexibleDateClient(v)) {
+          numericCount++;
+        }
+      }
+      return {
+        nonEmpty,
+        textCount,
+        numericCount,
+        unique: uniq.size,
+        avgLen: textCount > 0 ? totalLen / textCount : 0,
+      };
+    };
+
+    const currentDescStats = descStatsForCol(cols.descCol);
+    const currentDescIsBad =
+      cols.descCol < 0 ||
+      currentDescStats.textCount === 0 ||
+      currentDescStats.textCount < currentDescStats.numericCount ||
+      currentDescStats.textCount < Math.ceil(currentDescStats.nonEmpty * 0.4);
+
+    if (currentDescIsBad) {
+      const reserved = new Set(
+        [cols.dateCol, cols.depositCol, cols.deductCol, cols.amountCol, cols.balanceCol].filter((c) => c >= 0)
+      );
+      let bestCol = -1;
+      let bestTextScore = -1;
+      for (let c = 0; c < maxCols; c++) {
+        if (reserved.has(c)) continue;
+        const st = descStatsForCol(c);
+        if (st.textCount === 0 || st.textCount < st.numericCount) continue;
+        const score = st.textCount * 10 + st.unique * 3 + Math.min(st.avgLen, 30);
+        if (score > bestTextScore) {
+          bestTextScore = score;
+          bestCol = c;
+        }
+      }
+      if (bestCol >= 0) {
+        cols.descCol = bestCol;
+        if (cols.categoryCol === bestCol) cols.categoryCol = -1;
+      }
+    }
+
+    const usedCols = new Set(
+      [cols.dateCol, cols.descCol, cols.depositCol, cols.deductCol, cols.amountCol, cols.balanceCol].filter((c) => c >= 0)
+    );
+    if (cols.categoryCol >= 0) {
+      if (usedCols.has(cols.categoryCol)) {
+        cols.categoryCol = -1;
+      } else {
+        let nonEmptyCat = 0;
+        let validCat = 0;
+        for (const r of sampleRows) {
+          const v = r[cols.categoryCol];
+          if (v === null || v === undefined || String(v).trim() === '') continue;
+          nonEmptyCat++;
+          if (sanitizeCategoryNameClient(v)) validCat++;
+        }
+        if (nonEmptyCat > 0 && validCat < Math.ceil(nonEmptyCat * 0.5)) {
+          cols.categoryCol = -1;
+        }
+      }
+    }
+  }
+
+  return { headerIdx: bestHeaderIdx, ...cols };
 }
 
 function makeClientTxKey(t: Pick<BankTransaction, 'date' | 'description' | 'deposit' | 'deduct' | 'balance'>, rowNum: number): string {
@@ -194,53 +437,54 @@ export async function getLocalBrowserSpendingData(month: string, scope: 'month' 
 
 export async function parseAndStoreBudgetXlsxLocally(base64: string, sourceFilename: string): Promise<LocalImportOutcome> {
   const wb = XLSX.read(base64, { type: 'base64', cellDates: false });
-  const findHeaderRow = (sheetRows: unknown[][]) =>
-    sheetRows.findIndex(
-      (r) =>
-        Array.isArray(r) &&
-        r.some((c) => /date/i.test(String(c || ''))) &&
-        r.some((c) => /desc/i.test(String(c || '')))
-    );
-
-  let wsName = wb.SheetNames.find((n) => /wells\s*fargo/i.test(n));
-  if (!wsName) {
-    wsName = wb.SheetNames.find((n) => {
-      const sheetRows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[n], { header: 1, defval: null });
-      return findHeaderRow(sheetRows.slice(0, 20)) >= 0;
-    });
-  }
-  if (!wsName) {
-    throw new Error(`No "Wells Fargo" or Date/Description transaction worksheet found in ${sourceFilename}.`);
-  }
-
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[wsName], { header: 1, defval: null });
-  let headerIdx = findHeaderRow(rows);
-  if (headerIdx < 0) headerIdx = 0;
-
-  const headerCells = Array.isArray(rows[headerIdx]) ? rows[headerIdx].map((c) => String(c || '').trim().toLowerCase()) : [];
-  const findCol = (re: RegExp, fallback: number) => {
-    const idx = headerCells.findIndex((c) => re.test(c));
-    return idx >= 0 ? idx : fallback;
+  const scoreWorksheet = (name: string) => {
+    const sheetRows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: null });
+    const layout = detectBudgetSheetLayoutClient(sheetRows);
+    const usable =
+      layout.dateCol >= 0 &&
+      layout.descCol >= 0 &&
+      (layout.depositCol >= 0 || layout.deductCol >= 0 || layout.amountCol >= 0);
+    return { name, sheetRows, layout, usable };
   };
-  const dateCol = findCol(/\bdate\b/, 0);
-  const descCol = findCol(/desc/, 1);
-  const depositCol = findCol(/deposit|credit|\binflow\b/, 2);
-  const deductCol = findCol(/deduct|withdraw|debit|outflow/, 3);
-  const amountCol = headerCells.findIndex((c) => c === 'amount' || c === 'amt');
-  const balanceCol = findCol(/bal/, 4);
-  const categoryCol = findCol(/cat/, 5);
 
+  let chosen: ReturnType<typeof scoreWorksheet> | null = null;
+  const wfName = wb.SheetNames.find((n) => /wells\s*fargo/i.test(n));
+  if (wfName) {
+    const candidate = scoreWorksheet(wfName);
+    if (candidate.usable) chosen = candidate;
+  }
+  if (!chosen) {
+    for (const n of wb.SheetNames) {
+      const candidate = scoreWorksheet(n);
+      if (candidate.usable) {
+        chosen = candidate;
+        break;
+      }
+    }
+  }
+  if (!chosen) {
+    throw new Error(`No valid "Wells Fargo" or Date/Description transaction worksheet found in ${sourceFilename}.`);
+  }
+
+  const rows = chosen.sheetRows;
+  const { headerIdx, dateCol, descCol, depositCol, deductCol, amountCol, balanceCol, categoryCol } = chosen.layout;
   const staged: BankTransaction[] = [];
-  for (let i = headerIdx + 1; i < rows.length; i++) {
+  const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
+  let alphabeticDescRows = 0;
+
+  for (let i = startRow; i < rows.length; i++) {
     const r = rows[i];
     if (!Array.isArray(r) || r.length < 2) continue;
     const dateISO = parseFlexibleDateClient(r[dateCol]);
     if (!dateISO) continue;
-    const description = String(r[descCol] || '').trim();
-    if (!description) continue;
+    const rawDescCell = r[descCol];
+    const description = String(rawDescCell ?? '').trim();
+    if (!description || isExcelFormulaErrorClient(description)) continue;
+    if (isPureNumericLikeClient(rawDescCell) && parseFlexibleDateClient(rawDescCell) === dateISO) continue;
+    if (isAlphabeticDescriptionTextClient(description)) alphabeticDescRows++;
 
-    let deposit = parseMoneyCellClient(r[depositCol]);
-    const deductRaw = parseMoneyCellClient(r[deductCol]);
+    let deposit = depositCol >= 0 ? parseMoneyCellClient(r[depositCol]) : null;
+    const deductRaw = deductCol >= 0 ? parseMoneyCellClient(r[deductCol]) : null;
     let deduct = deductRaw !== null ? (deductRaw > 0 ? -deductRaw : deductRaw) : null;
     if (deposit === null && deduct === null && amountCol >= 0) {
       const singleAmt = parseMoneyCellClient(r[amountCol]);
@@ -249,9 +493,9 @@ export async function parseAndStoreBudgetXlsxLocally(base64: string, sourceFilen
         else deduct = singleAmt;
       }
     }
-    const balance = parseMoneyCellClient(r[balanceCol]);
+    const balance = balanceCol >= 0 ? parseMoneyCellClient(r[balanceCol]) : null;
     const cls = classifyBankDescriptionClient(description, deposit, deduct);
-    const rawCat = String(r[categoryCol] || '').trim();
+    const rawCat = categoryCol >= 0 ? sanitizeCategoryNameClient(r[categoryCol]) : '';
 
     staged.push({
       id: '',
@@ -267,8 +511,8 @@ export async function parseAndStoreBudgetXlsxLocally(base64: string, sourceFilen
     });
   }
 
-  if (staged.length === 0) {
-    throw new Error(`No valid Wells Fargo transaction rows found in "${sourceFilename}".`);
+  if (staged.length === 0 || alphabeticDescRows === 0) {
+    throw new Error(`No valid Wells Fargo transaction rows with text descriptions found in "${sourceFilename}".`);
   }
   return mergeAndPersistLocalTransactions(staged, sourceFilename);
 }

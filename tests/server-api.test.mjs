@@ -241,6 +241,49 @@ test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids
   }
 });
 
+test('POST /api/helper/import-budget-xlsx recovers Description when Col B has Excel date serials and ignores numeric Balance as Category', async () => {
+  const { getDb } = await import('../server/db.mjs');
+  const db = getDb();
+  const marker = String(Date.now());
+  const wb = XLSX.utils.book_new();
+  // Reproduces the exact failure signature: summary row on top, duplicate Excel serial 46373 in Col B,
+  // floating-point balance in Col F (no Category column), and merchant Description in Col G.
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Wells Fargo Ledger', null, null, null, null, 'Current Balance', null],
+    [null, null, null, null, null, null, null],
+    ['Date', 'Posted', 'Deposit', 'Deduct', 'Check', 'Balance', 'Details'],
+    [46373, 46373, 300, null, '', 613.0900000000015, `TEST PAYROLL DEPOSIT ${marker}`],
+    [46373, 46373, null, -42.19, '', 313.0900000000015, `TEST ACME MARKET ${marker}`],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Wells Fargo');
+  const base64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+
+  try {
+    const res = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64, fileName: `Budget-New-shifted-${marker}.xlsx` }),
+    }).then((r) => r.json());
+    assert.equal(res.status, 'synced');
+    assert.equal(res.insertedCount, 2);
+
+    const rows = db
+      .prepare('SELECT description, deposit, deduct, balance, category, kind FROM spending_transactions WHERE description LIKE ? ORDER BY sheet_row ASC')
+      .all(`%${marker}%`);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].description, `TEST PAYROLL DEPOSIT ${marker}`);
+    assert.equal(rows[0].balance, 613.09);
+    assert.equal(rows[0].category, 'Deposit / other');
+    assert.equal(rows[1].description, `TEST ACME MARKET ${marker}`);
+    assert.equal(rows[1].deduct, -42.19);
+    assert.equal(rows[1].balance, 313.09);
+    assert.equal(rows[1].category, 'Groceries');
+  } finally {
+    db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
+    db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
+  }
+});
+
 test('POST /api/helper/import-checking-csv routes negative amounts in 3-col CSV into deduct (spending) and returns outcome', async () => {
   const { getDb } = await import('../server/db.mjs');
   const db = getDb();
@@ -266,6 +309,32 @@ test('POST /api/helper/import-checking-csv routes negative amounts in 3-col CSV 
     assert.equal(cafeRow.kind, 'spending');
   } finally {
     db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
+    db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
+  }
+});
+
+test('POST /api/helper/import-budget-xlsx rejects spreadsheets with only numeric serials and no text descriptions', async () => {
+  const { getDb } = await import('../server/db.mjs');
+  const db = getDb();
+  const marker = String(Date.now());
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Date', 'Date2', 'Deposit', 'Deduct', 'Balance'],
+    [46373, 46373, 300, null, 613.09],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Wells Fargo');
+  const base64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+
+  try {
+    const resp = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64, fileName: `Budget-New-bad-${marker}.xlsx` }),
+    });
+    assert.equal(resp.status, 400);
+    const body = await resp.json();
+    assert.match(body.error, /description/i);
+  } finally {
     db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
   }
 });
