@@ -68,6 +68,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [activeTab, setActiveTab] = useState<'spending' | 'cards'>('spending');
   const [cardPopout, setCardPopout] = useState(false);
   const [gridPopout, setGridPopout] = useState(false);
+  const [showSourceLabels, setShowSourceLabels] = useState(false);
   const [curAdminMonth, setCurAdminMonth] = useState<MonthlyBudget | null>(null);
   const [prevAdminMonth, setPrevAdminMonth] = useState<MonthlyBudget | null>(null);
   const [directTargetInput, setDirectTargetInput] = useState<string>(() => {
@@ -1390,13 +1391,19 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                       const isNewImport = Boolean(recentImportSource && tx.sourceFile === recentImportSource);
                       const dedAbs = tx.deduct ? Math.abs(toNum(tx.deduct)) : 0;
                       return (
-                        <tr key={tx.id || i} className={isNewImport ? 'bg-emerald-500/10' : ''}>
+                        <tr key={tx.id || i} className={showSourceLabels && isNewImport ? 'bg-emerald-500/10' : ''}>
                           <td className="whitespace-nowrap">{tx.date || formatDateNY(tx.date)}</td>
                           <td className="max-w-[420px] font-medium" title={`${tx.description}${tx.sourceFile ? ` (${tx.sourceFile})` : ''}`}>
                             <span className="line-clamp-2">{tx.description}</span>
-                            {isNewImport && (
-                              <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
-                                NEW · {tx.sourceFile}
+                            {showSourceLabels && tx.sourceFile && (
+                              <span
+                                className={`mt-0.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                                  isNewImport
+                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-slate-200/70 text-[#5c5953] dark:bg-slate-800 dark:text-slate-300'
+                                }`}
+                              >
+                                {isNewImport ? `NEW · ${tx.sourceFile}` : tx.sourceFile}
                               </span>
                             )}
                           </td>
@@ -1439,14 +1446,25 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                       Showing {filteredTx.length} row{filteredTx.length === 1 ? '' : 's'} · Use Import Budget (.xlsx) or Import Checking CSV above to load a new file.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setGridPopout(true)}
-                    className="touch-target inline-flex items-center gap-1 rounded-xl bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#17613b]"
-                  >
-                    Open full grid
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#dcd8ce] bg-[#efece4] px-2.5 py-1.5 text-xs font-medium text-[#4a463f] hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={showSourceLabels}
+                        onChange={(e) => setShowSourceLabels(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#1f7a4c]"
+                      />
+                      Show import source
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setGridPopout(true)}
+                      className="touch-target inline-flex items-center gap-1 rounded-xl bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#17613b]"
+                    >
+                      Open full grid
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-1">
