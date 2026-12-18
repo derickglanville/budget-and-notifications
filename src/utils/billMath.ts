@@ -1491,3 +1491,238 @@ export function resolveEndLabelPositions<T extends { id: string; idealY: number 
   });
   return out;
 }
+
+export interface ScenarioOtherCardRow {
+  id: string;
+  name: string;
+  status: string;
+  apr: number;
+  currentBalance: number;
+  dueAmount: number;
+  trueMinimum: number;
+  hasTrueMinEntry: boolean;
+  paidAmount: number;
+  freedAmount: number; // positive = Due $ > True Min $
+  remainingMinToPay: number;
+  hidden: boolean;
+}
+
+export interface MonthlyPayoffScenarioResult {
+  month: string;
+  selectedCard: {
+    id: string;
+    name: string;
+    type: string;
+    status: string;
+    apr: number;
+    currentBalance: number;
+    dueAmount: number;
+    trueMinimum: number;
+    paidAmount: number;
+    monthlyInterest: number;
+  } | null;
+  allCards: BillRecord[];
+  otherCards: ScenarioOtherCardRow[];
+  monthlyBudgetFund: number;
+  cashUsedReserve: number;
+  cashFlowReserve: number;
+  unexpectedHoldback: number;
+  includeCashFlowReserve: boolean;
+  includeCashUsedReserve: boolean;
+  nonCardBillsTotal: number;
+  otherCardsDueTotal: number;
+  otherCardsTrueMinTotal: number;
+  freedFromOtherCards: number;
+  basePayableForSelectedCard: number;
+  extraBufferAdded: number;
+  maxPayableForSelectedCard: number;
+  remainingMonthPayable: number;
+  canPayOffInFullThisMonth: boolean;
+  payoffMonthsAtScenarioPace: number | null;
+  payoffMonthAtScenarioPace: string | null;
+  projectedBalanceAfterPayment: number;
+  principalApplied: number;
+  unusedSurplusAfterPayoff: number;
+}
+
+/**
+ * Computes a single-month focused payoff scenario for a user-selected credit card:
+ * - Other credit/merchant cards use their True Min $ (falling back to Due $ if unset)
+ * - Redirects freed card budget (plus optional Cash Flow / Cash Used reserves intended for unexpected bills)
+ *   into the selected credit card to determine the exact payable amount and payoff impact.
+ */
+export function buildMonthlyPayoffScenario(
+  monthData: Pick<MonthlyBudget, 'month' | 'monthlyBudgetFund' | 'monthlyCashUsed' | 'bills'>,
+  selectedCardId?: string,
+  options: {
+    includeCashFlowReserve?: boolean;
+    includeCashUsedReserve?: boolean;
+    unexpectedHoldback?: number;
+  } = {}
+): MonthlyPayoffScenarioResult {
+  const month = monthData.month || '2026-12';
+  const summary = calculateMonthSummary(monthData);
+  const bills = monthData.bills || [];
+  const allCards = bills
+    .filter(
+      (b) =>
+        (b.type === 'Credit Card' || b.type === 'Merchant Card') &&
+        toNum(b.currentBalance) > 0 &&
+        b.status !== 'Paid Off'
+    )
+    .sort((a, b) => toNum(b.apr) - toNum(a.apr) || toNum(a.currentBalance) - toNum(b.currentBalance));
+
+  const target =
+    (selectedCardId ? allCards.find((c) => c.id === selectedCardId) : undefined) ||
+    allCards[0] ||
+    null;
+
+  const cashUsedReserve = round2(Math.max(0, toNum(monthData.monthlyCashUsed ?? DEFAULT_ADMIN_CASH_USED)));
+  const cashFlowReserve = round2(Math.max(0, summary.cashFlow));
+  const includeCashFlowReserve = Boolean(options.includeCashFlowReserve);
+  const includeCashUsedReserve = Boolean(options.includeCashUsedReserve);
+  const unexpectedHoldback = round2(Math.max(0, toNum(options.unexpectedHoldback)));
+
+  const otherCardsRaw = target ? allCards.filter((c) => c.id !== target.id) : allCards;
+  const otherCards: ScenarioOtherCardRow[] = otherCardsRaw.map((c) => {
+    const dueAmount = round2(Math.max(0, toNum(c.amount)));
+    const hasTrueMinEntry =
+      c.trueMinimum !== undefined &&
+      c.trueMinimum !== null &&
+      String(c.trueMinimum).trim() !== '' &&
+      toNum(c.trueMinimum) > 0;
+    const trueMinimum = hasTrueMinEntry ? round2(toNum(c.trueMinimum)) : dueAmount;
+    const paidAmount = round2(Math.max(0, toNum(c.paidAmount)));
+    return {
+      id: c.id,
+      name: c.name,
+      status: c.status,
+      apr: Math.max(0, toNum(c.apr)),
+      currentBalance: round2(Math.max(0, toNum(c.currentBalance))),
+      dueAmount,
+      trueMinimum,
+      hasTrueMinEntry,
+      paidAmount,
+      freedAmount: round2(dueAmount - trueMinimum),
+      remainingMinToPay: c.status === 'Paid' ? 0 : round2(Math.max(0, trueMinimum - paidAmount)),
+      hidden: Boolean(c.hidden),
+    };
+  });
+
+  const nonCardBillsTotal = round2(
+    bills
+      .filter((b) => b.type !== 'Credit Card' && b.type !== 'Merchant Card' && b.status !== 'Paid Off')
+      .reduce((sum, b) => sum + toNum(b.amount), 0)
+  );
+
+  const otherCardsDueTotal = round2(otherCards.reduce((s, c) => s + c.dueAmount, 0));
+  const otherCardsTrueMinTotal = round2(otherCards.reduce((s, c) => s + c.trueMinimum, 0));
+  const freedFromOtherCards = round2(otherCardsDueTotal - otherCardsTrueMinTotal);
+
+  const targetDue = target ? round2(Math.max(0, toNum(target.amount))) : 0;
+  const basePayableForSelectedCard = round2(Math.max(0, targetDue + freedFromOtherCards));
+
+  const optionalPoolRaw = round2(
+    (includeCashFlowReserve ? cashFlowReserve : 0) + (includeCashUsedReserve ? cashUsedReserve : 0)
+  );
+  const extraBufferAdded = round2(Math.max(0, optionalPoolRaw - unexpectedHoldback));
+  const maxPayableForSelectedCard = round2(basePayableForSelectedCard + extraBufferAdded);
+
+  // Mid-month view: only unpaid cards still have Due $ / True Min $ remaining to reallocate right now
+  const remainingUnpaidFreed = round2(
+    otherCards
+      .filter((c) => c.status !== 'Paid')
+      .reduce((s, c) => s + round2(Math.max(0, c.dueAmount) - c.remainingMinToPay), 0)
+  );
+  const targetRemainingDue =
+    target && target.status !== 'Paid'
+      ? round2(Math.max(0, targetDue - toNum(target.paidAmount)))
+      : 0;
+  const remainingMonthPayable = round2(Math.max(0, targetRemainingDue + remainingUnpaidFreed) + extraBufferAdded);
+
+  if (!target) {
+    return {
+      month,
+      selectedCard: null,
+      allCards,
+      otherCards,
+      monthlyBudgetFund: summary.monthlyBudgetFund,
+      cashUsedReserve,
+      cashFlowReserve,
+      unexpectedHoldback,
+      includeCashFlowReserve,
+      includeCashUsedReserve,
+      nonCardBillsTotal,
+      otherCardsDueTotal,
+      otherCardsTrueMinTotal,
+      freedFromOtherCards,
+      basePayableForSelectedCard: 0,
+      extraBufferAdded,
+      maxPayableForSelectedCard: 0,
+      remainingMonthPayable: 0,
+      canPayOffInFullThisMonth: false,
+      payoffMonthsAtScenarioPace: null,
+      payoffMonthAtScenarioPace: null,
+      projectedBalanceAfterPayment: 0,
+      principalApplied: 0,
+      unusedSurplusAfterPayoff: 0,
+    };
+  }
+
+  const targetBal = round2(Math.max(0, toNum(target.currentBalance)));
+  const targetApr = Math.max(0, toNum(target.apr));
+  const targetTrueMin =
+    target.trueMinimum !== undefined && toNum(target.trueMinimum) > 0
+      ? round2(toNum(target.trueMinimum))
+      : targetDue;
+  const monthlyInterest = round2((targetBal * targetApr) / 100 / 12);
+  const principalApplied = round2(
+    Math.min(targetBal, Math.max(0, maxPayableForSelectedCard - monthlyInterest))
+  );
+  const projectedBalanceAfterPayment = round2(Math.max(0, targetBal - principalApplied));
+  const totalNeededForFullPayoff = round2(targetBal + monthlyInterest);
+  const canPayOffInFullThisMonth = maxPayableForSelectedCard >= totalNeededForFullPayoff;
+  const unusedSurplusAfterPayoff = canPayOffInFullThisMonth
+    ? round2(maxPayableForSelectedCard - totalNeededForFullPayoff)
+    : 0;
+
+  const sched = simulateFixedPaymentSchedule(targetBal, targetApr, maxPayableForSelectedCard, month);
+
+  return {
+    month,
+    selectedCard: {
+      id: target.id,
+      name: target.name,
+      type: target.type,
+      status: target.status,
+      apr: targetApr,
+      currentBalance: targetBal,
+      dueAmount: targetDue,
+      trueMinimum: targetTrueMin,
+      paidAmount: round2(Math.max(0, toNum(target.paidAmount))),
+      monthlyInterest,
+    },
+    allCards,
+    otherCards,
+    monthlyBudgetFund: summary.monthlyBudgetFund,
+    cashUsedReserve,
+    cashFlowReserve,
+    unexpectedHoldback,
+    includeCashFlowReserve,
+    includeCashUsedReserve,
+    nonCardBillsTotal,
+    otherCardsDueTotal,
+    otherCardsTrueMinTotal,
+    freedFromOtherCards,
+    basePayableForSelectedCard,
+    extraBufferAdded,
+    maxPayableForSelectedCard,
+    remainingMonthPayable,
+    canPayOffInFullThisMonth,
+    payoffMonthsAtScenarioPace: sched.payoffMonths,
+    payoffMonthAtScenarioPace: sched.payoffMonth,
+    projectedBalanceAfterPayment,
+    principalApplied,
+    unusedSurplusAfterPayoff,
+  };
+}

@@ -16,6 +16,7 @@ import type { BillRecord, BillSnapshot, MonthlyBudget } from '../../types/index.
 import {
   analyzeBillPayoffOptions,
   buildIndexedBalanceSeries,
+  buildMonthlyPayoffScenario,
   buildPayoffPathSeries,
   buildPortfolioAnalyticsSeries,
   buildTwoYearPayoffPlan,
@@ -984,12 +985,12 @@ export const IndividualBillHistoryModal: React.FC<{
 export const BalanceAnalyticsModal: React.FC<{
   open: boolean;
   onClose: () => void;
-  initialTab?: 'progress' | 'strategy' | 'cards' | 'simulation' | 'records';
+  initialTab?: 'progress' | 'strategy' | 'scenario' | 'cards' | 'simulation' | 'records';
   currentMonth: MonthlyBudget | null;
   onApplySimulation?: (updatedBills: BillRecord[]) => Promise<void>;
 }> = ({ open, onClose, initialTab = 'progress', currentMonth, onApplySimulation }) => {
   const { pushToast } = useApp();
-  const [tab, setTab] = useState<'progress' | 'strategy' | 'cards' | 'simulation' | 'records'>(initialTab);
+  const [tab, setTab] = useState<'progress' | 'strategy' | 'scenario' | 'cards' | 'simulation' | 'records'>(initialTab);
   const [allMonths, setAllMonths] = useState<Record<string, MonthlyBudget>>({});
   const [snapshots, setSnapshots] = useState<BillSnapshot[]>([]);
   const [range, setRange] = useState<'6m' | '1y' | 'all'>('1y');
@@ -1007,6 +1008,12 @@ export const BalanceAnalyticsModal: React.FC<{
   const [rollFreedMinimums, setRollFreedMinimums] = useState(true);
   const [excludeLowAprLoans, setExcludeLowAprLoans] = useState(true);
   const [hoverStrategyMonth, setHoverStrategyMonth] = useState<string | null>(null);
+
+  // Monthly Payoff Scenario state
+  const [scenarioCardId, setScenarioCardId] = useState<string>('');
+  const [includeCashFlowReserve, setIncludeCashFlowReserve] = useState(false);
+  const [includeCashUsedReserve, setIncludeCashUsedReserve] = useState(false);
+  const [unexpectedHoldback, setUnexpectedHoldback] = useState(0);
 
   // Simulation state
   const [simPayments, setSimPayments] = useState<Record<string, number>>({});
@@ -1244,6 +1251,7 @@ export const BalanceAnalyticsModal: React.FC<{
             { id: 'cards', label: 'Card Finder & Credit Progress', icon: <CreditCard className="h-4 w-4" /> },
             { id: 'simulation', label: 'Balance Simulation', icon: <Sliders className="h-4 w-4" /> },
             { id: 'records', label: `Bill Records & Snapshots (${snapshots.length})`, icon: <BarChart3 className="h-4 w-4" /> },
+            { id: 'scenario', label: 'Monthly Payoff Scenario', icon: <Target className="h-4 w-4 text-emerald-400" /> },
           ].map((t) => (
             <button
               key={t.id}
@@ -2442,6 +2450,268 @@ export const BalanceAnalyticsModal: React.FC<{
                   </tbody>
                 </table>
               </div>
+            </div>
+          );
+        })()}
+
+        {tab === 'scenario' && currentMonth && (() => {
+          const scenario = buildMonthlyPayoffScenario(currentMonth, scenarioCardId, {
+            includeCashFlowReserve,
+            includeCashUsedReserve,
+            unexpectedHoldback,
+          });
+          const sc = scenario.selectedCard;
+
+          return (
+            <div className="space-y-4">
+              {/* Card Selector & Unexpected-Bills Buffer Controls */}
+              <div className="space-y-3 rounded-xl border border-[#e3dfd4] bg-[#efece4] p-3.5 text-xs dark:border-slate-800 dark:bg-slate-800/50">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex flex-wrap items-center gap-2 font-bold">
+                    <span>Select Credit Card to Pay Off Each Month:</span>
+                    <select
+                      aria-label="Select credit card for Monthly Payoff Scenario"
+                      value={sc?.id || ''}
+                      onChange={(e) => setScenarioCardId(e.target.value)}
+                      className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      {scenario.allCards.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} — Bal {formatUSD(c.currentBalance)} · {toNum(c.apr)}% APR · True Min {formatUSD(toNum(c.trueMinimum) > 0 ? c.trueMinimum : c.amount)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
+                    Active Month: <strong>{formatMonthLabel(scenario.month)}</strong>
+                  </div>
+                </div>
+
+                {/* Unexpected Bills Buffer Disclaimer & Checkboxes */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px]">
+                  <div className="font-medium text-amber-800 dark:text-amber-200">
+                    <strong>Unexpected Bills Protection:</strong> <strong>Cash Used ({formatUSD(scenario.cashUsedReserve)})</strong> and{' '}
+                    <strong>Cash Flow ({formatUSD(scenario.cashFlowReserve)})</strong> are intended for unexpected bills and left untouched unless you check below.
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 font-semibold">
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={includeCashFlowReserve}
+                        onChange={(e) => setIncludeCashFlowReserve(e.target.checked)}
+                      />
+                      Add Cash Flow (+{formatUSD(scenario.cashFlowReserve)})
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={includeCashUsedReserve}
+                        onChange={(e) => setIncludeCashUsedReserve(e.target.checked)}
+                      />
+                      Add Cash Used (+{formatUSD(scenario.cashUsedReserve)})
+                    </label>
+                    {(includeCashFlowReserve || includeCashUsedReserve) && (
+                      <label className="inline-flex items-center gap-1.5">
+                        Hold back for surprises ($):
+                        <input
+                          type="number"
+                          min={0}
+                          step="25"
+                          value={unexpectedHoldback}
+                          onChange={(e) => setUnexpectedHoldback(Math.max(0, Number(e.target.value)))}
+                          className="w-24 rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-0.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {sc ? (
+                <>
+                  {/* 4 Key Result Cards */}
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-xl border border-slate-500/20 bg-[#efece4] px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-[#5c5953] dark:text-slate-400">
+                        Selected Card ({formatBillTicker(sc.name)})
+                      </div>
+                      <div className="text-lg font-bold tabular-nums">{formatUSD(sc.currentBalance)}</div>
+                      <div className="text-[10px] text-amber-600 dark:text-amber-300 tabular-nums">
+                        {sc.apr.toFixed(2)}% APR · Est. {formatUSD(sc.monthlyInterest)}/mo int.
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-cyan-700 dark:text-cyan-300">
+                        Safe Card-Budget Payment
+                      </div>
+                      <div className="text-lg font-bold tabular-nums text-cyan-700 dark:text-cyan-300">
+                        {formatUSD(scenario.basePayableForSelectedCard)}
+                      </div>
+                      <div className="text-[10px] text-[#5c5953] dark:text-slate-300 tabular-nums">
+                        Due {formatUSD(sc.dueAmount)} + Freed Min {formatUSD(scenario.freedFromOtherCards)}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-2.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                        Total Payoff Payment Available
+                      </div>
+                      <div className="text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+                        {formatUSD(scenario.maxPayableForSelectedCard)}
+                      </div>
+                      <div className="text-[10px] text-[#5c5953] dark:text-slate-300 tabular-nums">
+                        {scenario.extraBufferAdded > 0
+                          ? `Incl. +${formatUSD(scenario.extraBufferAdded)} reserve · Unpaid rem: ${formatUSD(scenario.remainingMonthPayable)}`
+                          : `Keeps Cash Used & Cash Flow 100% intact`}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 py-2.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 dark:text-violet-300">
+                        Payoff Outcome
+                      </div>
+                      {scenario.canPayOffInFullThisMonth ? (
+                        <>
+                          <div className="text-lg font-bold text-emerald-600 dark:text-emerald-300">
+                            Paid Off in 1 Mo!
+                          </div>
+                          <div className="text-[10px] text-[#5c5953] dark:text-slate-300 tabular-nums">
+                            Balance → $0.00 (Extra left: {formatUSD(scenario.unusedSurplusAfterPayoff)})
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-lg font-bold tabular-nums">
+                            {scenario.payoffMonthsAtScenarioPace
+                              ? `${scenario.payoffMonthsAtScenarioPace} mo → ${formatMonthLabel(scenario.payoffMonthAtScenarioPace || '')}`
+                              : '> 24 mo'}
+                          </div>
+                          <div className="text-[10px] text-[#5c5953] dark:text-slate-300 tabular-nums">
+                            After 1 payment: {formatUSD(scenario.projectedBalanceAfterPayment)} (-{formatUSD(scenario.principalApplied)} prin.)
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Quick 3-Tier Comparison Banner */}
+                  <div className="grid grid-cols-1 gap-2 rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-3 text-xs sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900">
+                    <div>
+                      <div className="text-[10px] font-semibold text-[#6b675e]">1. Card Budget Only (Reserves Kept Safe)</div>
+                      <div className="font-bold tabular-nums text-cyan-700 dark:text-cyan-300">
+                        {formatUSD(scenario.basePayableForSelectedCard)}/mo →{' '}
+                        {scenario.basePayableForSelectedCard >= sc.currentBalance + sc.monthlyInterest
+                          ? 'Paid off in 1 mo'
+                          : 'Reduces balance'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold text-[#6b675e]">2. If Adding Cash Flow ({formatUSD(scenario.cashFlowReserve)})</div>
+                      <div className="font-bold tabular-nums">
+                        {formatUSD(round2(scenario.basePayableForSelectedCard + scenario.cashFlowReserve))}/mo available
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold text-[#6b675e]">3. If Adding Cash Flow + Cash Used ({formatUSD(round2(scenario.cashFlowReserve + scenario.cashUsedReserve))})</div>
+                      <div className="font-bold tabular-nums text-amber-600 dark:text-amber-300">
+                        {formatUSD(round2(scenario.basePayableForSelectedCard + scenario.cashFlowReserve + scenario.cashUsedReserve))}/mo max
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Other Credit Cards True Min Breakdown Table */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold">
+                        Other Credit Cards Held at True Min $ ({scenario.otherCards.length} cards)
+                      </span>
+                      <span className="text-[11px] text-[#5c5953] dark:text-slate-400 tabular-nums">
+                        Budgeted Due Total: <strong>{formatUSD(scenario.otherCardsDueTotal)}</strong> → True Min Total:{' '}
+                        <strong>{formatUSD(scenario.otherCardsTrueMinTotal)}</strong> · Net Freed for {sc.name}:{' '}
+                        <strong className={scenario.freedFromOtherCards >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}>
+                          {scenario.freedFromOtherCards >= 0 ? `+${formatUSD(scenario.freedFromOtherCards)}` : formatUSD(scenario.freedFromOtherCards)}
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-xl border border-[#e3dfd4] dark:border-slate-800">
+                      <table className="spreadsheet-table text-left text-xs">
+                        <thead className="bg-[#edeae2] dark:bg-slate-800">
+                          <tr>
+                            <th className="p-2.5">Other Credit Card</th>
+                            <th className="p-2.5">Status</th>
+                            <th className="p-2.5 text-right">APR</th>
+                            <th className="p-2.5 text-right">Cur Balance</th>
+                            <th className="p-2.5 text-right">Budgeted Due $</th>
+                            <th className="p-2.5 text-right">True Min $ (Pay Min)</th>
+                            <th className="p-2.5 text-right">Freed for {formatBillTicker(sc.name)}</th>
+                            <th className="p-2.5 text-right">Paid So Far</th>
+                            <th className="p-2.5 text-right">Rem. Min Due</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
+                          {scenario.otherCards.map((c) => (
+                            <tr key={c.id} className={c.hidden ? 'opacity-75' : ''}>
+                              <td className="p-2.5 font-semibold">
+                                {c.name}{' '}
+                                {c.hidden && <span className="ml-1 rounded bg-[#edeae2] px-1 text-[10px] dark:bg-slate-700">Hidden</span>}
+                              </td>
+                              <td className="p-2.5">{c.status}</td>
+                              <td className="p-2.5 text-right">{c.apr > 0 ? `${c.apr.toFixed(2)}%` : '—'}</td>
+                              <td className="p-2.5 text-right">{formatUSD(c.currentBalance)}</td>
+                              <td className="p-2.5 text-right">{formatUSD(c.dueAmount)}</td>
+                              <td className="p-2.5 text-right font-semibold">
+                                {formatUSD(c.trueMinimum)}
+                                {!c.hasTrueMinEntry && (
+                                  <span className="ml-1 text-[10px] text-[#6b675e]" title="No True Min $ entered — using Due $">(Due)</span>
+                                )}
+                              </td>
+                              <td
+                                className={`p-2.5 text-right font-semibold ${
+                                  c.freedAmount > 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : c.freedAmount < 0
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-[#6b675e]'
+                                }`}
+                              >
+                                {c.freedAmount > 0 ? `+${formatUSD(c.freedAmount)}` : formatUSD(c.freedAmount)}
+                              </td>
+                              <td className="p-2.5 text-right">{formatUSD(c.paidAmount)}</td>
+                              <td className="p-2.5 text-right font-semibold">{formatUSD(c.remainingMinToPay)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot className="bg-[#e9e5dc] font-bold tabular-nums dark:bg-slate-800">
+                          <tr>
+                            <td colSpan={4} className="p-2.5">
+                              Other Cards Totals ({scenario.otherCards.length})
+                            </td>
+                            <td className="p-2.5 text-right">{formatUSD(scenario.otherCardsDueTotal)}</td>
+                            <td className="p-2.5 text-right">{formatUSD(scenario.otherCardsTrueMinTotal)}</td>
+                            <td
+                              className={`p-2.5 text-right ${
+                                scenario.freedFromOtherCards >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'
+                              }`}
+                            >
+                              {scenario.freedFromOtherCards >= 0
+                                ? `+${formatUSD(scenario.freedFromOtherCards)}`
+                                : formatUSD(scenario.freedFromOtherCards)}
+                            </td>
+                            <td colSpan={2} />
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="rounded-xl border border-dashed border-[#dcd8ce] p-8 text-center text-sm text-[#6b675e]">
+                  No credit cards with a positive balance in {currentMonth.month}.
+                </div>
+              )}
             </div>
           );
         })()}

@@ -189,7 +189,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
   const [historyBill, setHistoryBill] = useState<BillRecord | null>(null);
   const [paymentAnalysisModal, setPaymentAnalysisModal] = useState<PaymentAnalysis | null>(null);
   const lastAnalyzedSigRef = useRef<Record<string, string>>({});
-  const [analyticsTab, setAnalyticsTab] = useState<'progress' | 'strategy' | 'cards' | 'simulation' | 'records' | null>(null);
+  const [analyticsTab, setAnalyticsTab] = useState<'progress' | 'strategy' | 'scenario' | 'cards' | 'simulation' | 'records' | null>(null);
   const [dueSummaryOpen, setDueSummaryOpen] = useState(false);
   const [addBillOpen, setAddBillOpen] = useState(false);
   const [newBill, setNewBill] = useState<Partial<BillRecord>>({
@@ -925,6 +925,14 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             </button>
             <button
               type="button"
+              onClick={() => setAnalyticsTab('scenario')}
+              className="touch-target inline-flex items-center gap-1 rounded-lg bg-[#edeae2] px-2 py-1 text-[11px] font-semibold hover:bg-[#e3dfd4] dark:bg-slate-800 dark:hover:bg-slate-700"
+            >
+              <Calculator className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              Monthly Payoff Scenario
+            </button>
+            <button
+              type="button"
               onClick={() => setAnalyticsTab('simulation')}
               className="touch-target inline-flex items-center gap-1 rounded-lg bg-[#edeae2] px-2 py-1 text-[11px] font-semibold hover:bg-[#e3dfd4] dark:bg-slate-800 dark:hover:bg-slate-700"
             >
@@ -1108,8 +1116,8 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 text-[10px] leading-tight text-[#5c5953] dark:text-slate-300">
-                  <span className="font-medium">{summary.covered ? 'Covered' : 'Gap'}</span>
-                  <span>{summary.pastDueCount} past · {summary.dueSoonCount} soon</span>
+                  <span className="font-medium">{summary.covered ? 'Cash Flow' : 'Cash Flow Gap'}</span>
+                  <span>{summary.covered ? 'Covered · ' : ''}{summary.pastDueCount} past · {summary.dueSoonCount} soon</span>
                 </div>
                 <div
                   className={`text-sm leading-tight font-bold tabular-nums ${

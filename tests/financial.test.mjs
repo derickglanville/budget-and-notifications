@@ -5,6 +5,7 @@ import {
   applyBillFieldPatch,
   applyRecurringObligationsForMonth,
   buildIndexedBalanceSeries,
+  buildMonthlyPayoffScenario,
   buildPaymentAnalysis,
   buildPayoffPathSeries,
   buildPortfolioAnalyticsSeries,
@@ -699,4 +700,45 @@ test('calculateBillRowMetrics computes trueMinimum and trueMinAfterDue and copyM
     '2027-01'
   );
   assert.equal(nextMonth.bills.find((b) => b.name === 'Bank of America')?.trueMinimum, 197);
+});
+
+test('buildMonthlyPayoffScenario uses other cards True Min $ and separates Cash Flow / Cash Used unexpected reserves', () => {
+  const sampleMonth = {
+    month: '2026-12',
+    monthlyBudgetFund: 5000,
+    monthlyCashUsed: 1000,
+    bills: [
+      { id: 'c1', name: 'Best Buy', type: 'Merchant Card', apr: '28.99', currentBalance: 900, amount: 100, trueMinimum: 100, paidAmount: 0, status: 'Unpaid' },
+      { id: 'c2', name: 'American Express', type: 'Credit Card', apr: '25.74', currentBalance: 8182.72, amount: 422, trueMinimum: 267.19, paidAmount: 0, status: 'Unpaid' },
+      { id: 'c3', name: 'Wells Fargo Credit', type: 'Credit Card', apr: '28.74', currentBalance: 2665.56, amount: 160, trueMinimum: 96, paidAmount: 0, status: 'Unpaid' },
+      { id: 'c4', name: 'Citi Simplicity', type: 'Credit Card', apr: '26.49', currentBalance: 4797.3, amount: 120, trueMinimum: 154.24, paidAmount: 0, status: 'Unpaid' },
+      { id: 'l1', name: 'Green Sky', type: 'Loan', apr: '9.99', currentBalance: 36319.33, amount: 589, trueMinimum: 591, paidAmount: 0, status: 'Unpaid' },
+    ],
+  };
+
+  // Other cards freed = (422 - 267.19) + (160 - 96) + (120 - 154.24) = 154.81 + 64 - 34.24 = 184.57
+  // Base payable for Best Buy = 100 + 184.57 = 284.57 (leaves Cash Used 1000 & Cash Flow 2609 untouched)
+  const safeScenario = buildMonthlyPayoffScenario(sampleMonth, 'c1');
+  assert.equal(safeScenario.selectedCard?.name, 'Best Buy');
+  assert.equal(safeScenario.otherCardsDueTotal, 702);
+  assert.equal(safeScenario.otherCardsTrueMinTotal, 517.43);
+  assert.equal(safeScenario.freedFromOtherCards, 184.57);
+  assert.equal(safeScenario.basePayableForSelectedCard, 284.57);
+  assert.equal(safeScenario.maxPayableForSelectedCard, 284.57);
+  assert.equal(safeScenario.extraBufferAdded, 0);
+  assert.equal(safeScenario.cashFlowReserve, 2609);
+  assert.equal(safeScenario.cashUsedReserve, 1000);
+  assert.equal(safeScenario.canPayOffInFullThisMonth, false);
+
+  // Including Cash Flow reserve with $500 held back for unexpected bills -> adds 2109 -> pays off $900 Best Buy in 1 mo
+  const withReserve = buildMonthlyPayoffScenario(sampleMonth, 'c1', {
+    includeCashFlowReserve: true,
+    includeCashUsedReserve: false,
+    unexpectedHoldback: 500,
+  });
+  assert.equal(withReserve.extraBufferAdded, 2109);
+  assert.equal(withReserve.maxPayableForSelectedCard, 2393.57);
+  assert.equal(withReserve.canPayOffInFullThisMonth, true);
+  assert.equal(withReserve.projectedBalanceAfterPayment, 0);
+  assert.ok(withReserve.unusedSurplusAfterPayoff > 1400);
 });
