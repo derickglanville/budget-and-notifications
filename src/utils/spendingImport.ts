@@ -360,11 +360,18 @@ function detectBudgetSheetLayoutClient(rows: unknown[][]): DetectedBudgetLayout 
   return { headerIdx: bestHeaderIdx, ...cols };
 }
 
-function makeClientTxKey(t: Pick<BankTransaction, 'date' | 'description' | 'deposit' | 'deduct' | 'balance'>, rowNum: number): string {
+function normalizeClientDescForMatch(desc: string): string {
+  return String(desc || '')
+    .toUpperCase()
+    .replace(/\s+#\s*0\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function makeClientTxKey(t: Pick<BankTransaction, 'date' | 'description' | 'deposit' | 'deduct' | 'balance'>, _rowNum: number): string {
   const dep = t.deposit !== null && t.deposit !== undefined ? Number(t.deposit).toFixed(2) : '';
   const ded = t.deduct !== null && t.deduct !== undefined ? Math.abs(Number(t.deduct)).toFixed(2) : '';
-  const bal = t.balance !== null && t.balance !== undefined ? Number(t.balance).toFixed(2) : `row:${rowNum}`;
-  return `local:${t.date}|${t.description.trim().toUpperCase()}|${dep}|${ded}|${bal}`;
+  return `local:${t.date}|${normalizeClientDescForMatch(t.description)}|${dep}|${ded}`;
 }
 
 async function mergeAndPersistLocalTransactions(

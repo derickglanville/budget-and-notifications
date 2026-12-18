@@ -462,6 +462,17 @@ export function importCheckingCsvContent(csvText, sourceFilename = 'Checking.csv
     throw new Error('CSV header mismatch or no posted/approved rows found.');
   }
 
+  const normalizeDescForMatch = (s) =>
+    String(s || '')
+      .toUpperCase()
+      .replace(/\s+#\s*0\s*$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const existingByDateStmt = db.prepare(
+    'SELECT id, description, deposit, deduct FROM spending_transactions WHERE date = ?'
+  );
+
   const insertTx = db.prepare(`
     INSERT INTO spending_transactions (
       id, year, month, date, description, deposit, deduct, balance, category, kind,
@@ -473,27 +484,74 @@ export function importCheckingCsvContent(csvText, sourceFilename = 'Checking.csv
   `);
 
   let insertedCount = 0;
+  let updatedCount = 0;
   db.exec('BEGIN IMMEDIATE;');
   try {
     for (const row of staged) {
       const existing = db.prepare('SELECT id FROM spending_transactions WHERE id = ?').get(row.id);
-      if (!existing) insertedCount++;
-      insertTx.run(
-        row.id,
-        row.year,
-        row.month,
-        row.date,
-        row.description,
-        row.deposit,
-        row.deduct,
-        row.balance,
-        row.category,
-        row.kind,
-        row.sheetRow,
-        row.sourceFile,
-        row.importTime,
-        row.contentHash
-      );
+      if (existing) {
+        updatedCount++;
+        insertTx.run(
+          row.id,
+          row.year,
+          row.month,
+          row.date,
+          row.description,
+          row.deposit,
+          row.deduct,
+          row.balance,
+          row.category,
+          row.kind,
+          row.sheetRow,
+          row.sourceFile,
+          row.importTime,
+          row.contentHash
+        );
+        continue;
+      }
+
+      // Deduplicate against existing workbook/CSV rows on same date/amount even if whitespace or Excel truncation differs
+      const normRowDesc = normalizeDescForMatch(row.description);
+      const rowDep = row.deposit !== null && row.deposit !== undefined ? Number(row.deposit.toFixed(2)) : 0;
+      const rowDed = row.deduct !== null && row.deduct !== undefined ? Math.abs(Number(row.deduct.toFixed(2))) : 0;
+      const sameDateRows = existingByDateStmt.all(row.date);
+      const semanticMatch = sameDateRows.find((cand) => {
+        const candDep = cand.deposit !== null && cand.deposit !== undefined ? Number(Number(cand.deposit).toFixed(2)) : 0;
+        const candDed = cand.deduct !== null && cand.deduct !== undefined ? Math.abs(Number(Number(cand.deduct).toFixed(2))) : 0;
+        if (Math.abs(candDep - rowDep) > 0.01 || Math.abs(candDed - rowDed) > 0.01) return false;
+        const normCand = normalizeDescForMatch(cand.description);
+        if (!normCand || !normRowDesc) return false;
+        if (normCand === normRowDesc) return true;
+        const minLen = Math.min(normCand.length, normRowDesc.length);
+        return minLen >= 25 && (normRowDesc.startsWith(normCand) || normCand.startsWith(normRowDesc));
+      });
+
+      if (semanticMatch) {
+        updatedCount++;
+        db.prepare('UPDATE spending_transactions SET import_time = ?, content_hash = ? WHERE id = ?').run(
+          row.importTime,
+          row.contentHash,
+          semanticMatch.id
+        );
+      } else {
+        insertedCount++;
+        insertTx.run(
+          row.id,
+          row.year,
+          row.month,
+          row.date,
+          row.description,
+          row.deposit,
+          row.deduct,
+          row.balance,
+          row.category,
+          row.kind,
+          row.sheetRow,
+          row.sourceFile,
+          row.importTime,
+          row.contentHash
+        );
+      }
     }
     const finishedAt = new Date().toISOString();
     db.prepare(`
@@ -503,7 +561,7 @@ export function importCheckingCsvContent(csvText, sourceFilename = 'Checking.csv
       crypto.randomUUID(),
       contentHash,
       staged.length,
-      `Imported ${insertedCount} new posted rows (${staged.length} total retained) from ${sourceFilename}`,
+      `Imported ${insertedCount} new posted rows (${updatedCount} matched existing, ${staged.length} total retained) from ${sourceFilename}`,
       startedAt,
       finishedAt
     );

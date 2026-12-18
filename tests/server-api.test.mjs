@@ -73,22 +73,30 @@ test('Admin month read, conflict detection, and export transfer schema', async (
 });
 
 test('Checking CSV import is idempotent and preserves category overrides', async () => {
-  const uniqueCsv = `Date,Amount,*,CheckNum,Description\n12/15/2026,-42.55,*,,TEST COFFEE SHOP ${Date.now()}`;
-  const first = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ csvText: uniqueCsv, fileName: 'Checking (test).csv' }),
-  }).then((r) => r.json());
-  assert.equal(first.status, 'synced');
-  assert.equal(first.insertedCount, 1);
+  const { getDb } = await import('../server/db.mjs');
+  const db = getDb();
+  const marker = String(Date.now());
+  const uniqueCsv = `Date,Amount,*,CheckNum,Description\n12/15/2026,-42.55,*,,TEST COFFEE SHOP ${marker}`;
+  try {
+    const first = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csvText: uniqueCsv, fileName: `Checking-test-${marker}.csv` }),
+    }).then((r) => r.json());
+    assert.equal(first.status, 'synced');
+    assert.equal(first.insertedCount, 1);
 
-  const second = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ csvText: uniqueCsv, fileName: 'Checking (test).csv' }),
-  }).then((r) => r.json());
-  assert.equal(second.status, 'already_processed');
-  assert.equal(second.insertedCount, 0);
+    const second = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csvText: uniqueCsv, fileName: `Checking-test-${marker}.csv` }),
+    }).then((r) => r.json());
+    assert.equal(second.status, 'already_processed');
+    assert.equal(second.insertedCount, 0);
+  } finally {
+    db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
+    db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
+  }
 });
 
 test('Notifications dispatch deduplicates and keeps failed sends retryable', async () => {
@@ -307,6 +315,16 @@ test('POST /api/helper/import-checking-csv routes negative amounts in 3-col CSV 
     assert.equal(cafeRow.deposit, null);
     assert.equal(cafeRow.deduct, -24.5);
     assert.equal(cafeRow.kind, 'spending');
+
+    // CSV overlapping an existing Budget-New.xlsx row with extra whitespace & no " # 0" suffix must match instead of duplicating
+    const overlapCsv = `Date,Amount,*,CheckNum,Description\n12/16/2026,740.00,*,,ONLINE   TRANSFER FROM GLANVILLE D EVERYDAY CHECK\n`;
+    const overlapRes = await fetch(`${baseUrl}/api/helper/import-checking-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csvText: overlapCsv, fileName: `Checking-overlap-${marker}.csv` }),
+    }).then((r) => r.json());
+    assert.equal(overlapRes.status, 'synced');
+    assert.equal(overlapRes.insertedCount, 0);
   } finally {
     db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
     db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);

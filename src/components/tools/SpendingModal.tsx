@@ -67,6 +67,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [showIrregular, setShowIrregular] = useState(false);
   const [activeTab, setActiveTab] = useState<'spending' | 'cards'>('spending');
   const [cardPopout, setCardPopout] = useState(false);
+  const [gridPopout, setGridPopout] = useState(false);
   const [curAdminMonth, setCurAdminMonth] = useState<MonthlyBudget | null>(null);
   const [prevAdminMonth, setPrevAdminMonth] = useState<MonthlyBudget | null>(null);
   const [directTargetInput, setDirectTargetInput] = useState<string>(() => {
@@ -124,8 +125,12 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   }, [open, month, scope]);
 
   const allCategoryOptions = useMemo(() => {
-    const set = new Set<string>(categories);
-    transactions.forEach((t) => set.add(getEffectiveCategory(t, overrides)));
+    const isValidCat = (c: string) => Boolean(c) && !/^[+-]?\$?[\d,.]+$/.test(c.trim());
+    const set = new Set<string>(categories.filter(isValidCat));
+    transactions.forEach((t) => {
+      const eff = getEffectiveCategory(t, overrides);
+      if (isValidCat(eff)) set.add(eff);
+    });
     return Array.from(set).sort();
   }, [categories, overrides, transactions]);
 
@@ -911,6 +916,61 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
           renderCreditCardProgressContent(false)
         ) : (
           <>
+        {/* Search Wells Fargo history */}
+        <div className="rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 dark:border-slate-800 dark:bg-slate-900/60">
+          <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">Search Wells Fargo history</h3>
+              <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                {scope === 'month'
+                  ? `${formatMonthLabel(month)} · newest first`
+                  : scope === '12m'
+                  ? 'Latest 12 months · newest first'
+                  : 'All saved history · newest first'}
+              </p>
+            </div>
+            {(search || catFilter !== 'ALL' || descFilter !== 'ALL') && (
+              <span className="text-[11px] font-medium text-[#1f7a4c] dark:text-teal-400">
+                Showing {filteredTx.length} of {transactions.length} transactions
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="wf-history-search" className="text-xs font-semibold text-[#4a463f] dark:text-slate-300">
+              Bank description
+            </label>
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                id="wf-history-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Example: Verizon payments"
+                className="w-full rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] py-1.5 pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => loadData(month, scope)}
+              className="touch-target rounded-xl bg-[#1f7a4c] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#17613b]"
+            >
+              Search
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setCatFilter('ALL');
+                setDescFilter('ALL');
+              }}
+              className="touch-target rounded-xl border border-[#dcd8ce] bg-[#efece4] px-3 py-1.5 text-xs font-semibold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+
         {/* Section 8 Separate Totals Cards */}
         <div className="space-y-1.5">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -1335,105 +1395,155 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
           </div>
         </div>
 
-        {/* Filters */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search description, category, date..."
-              className="w-full rounded-xl border border-[#dcd8ce] bg-[#faf8f4] py-2 pl-9 pr-3 text-xs dark:border-slate-700 dark:bg-slate-800"
-            />
-          </div>
-          <select
-            value={catFilter}
-            onChange={(e) => setCatFilter(e.target.value)}
-            aria-label="Filter by category"
-            className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="ALL">All Categories ({allCategoryOptions.length})</option>
-            {allCategoryOptions.map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
-          <select
-            value={descFilter}
-            onChange={(e) => setDescFilter(e.target.value)}
-            aria-label="Filter by description"
-            className="max-w-[220px] rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="ALL">All Descriptions</option>
-            {descriptionOptions.map((d) => (
-              <option key={d} value={d}>{d}</option>
-            ))}
-          </select>
-        </div>
-
-        {/* Transactions Grid */}
-        <div className="grid-scroll max-h-[62vh] overflow-auto rounded-xl border border-[#dcd8ce] dark:border-slate-800">
-          <table className="spreadsheet-table text-left text-xs">
-            <thead className="sticky top-0 z-10">
-              <tr>
-                <th>Date</th>
-                <th>Description</th>
-                <th className="text-right">Deposit</th>
-                <th className="text-right">Deduct</th>
-                <th className="text-right">Balance</th>
-                <th>Category (Editable)</th>
-                <th>Kind</th>
-                <th>Source</th>
-              </tr>
-            </thead>
-            <tbody className="tabular-nums">
-              {filteredTx.slice(0, 400).map((tx, i) => {
-                const effCat = getEffectiveCategory(tx, overrides);
-                const effKind = getEffectiveKind(tx, effCat);
-                const isNewImport = Boolean(recentImportSource && tx.sourceFile === recentImportSource);
-                return (
-                  <tr key={tx.id || i} className={isNewImport ? 'bg-emerald-500/10' : ''}>
-                    <td className="whitespace-nowrap">{formatDateNY(tx.date)}</td>
-                    <td className="max-w-[340px] truncate font-medium" title={tx.description}>
-                      {tx.description}
-                    </td>
-                    <td className="text-right text-emerald-700 dark:text-emerald-300">
-                      {tx.deposit ? formatUSD(tx.deposit) : '—'}
-                    </td>
-                    <td className="text-right text-rose-700 dark:text-rose-300">
-                      {tx.deduct ? formatUSD(tx.deduct) : '—'}
-                    </td>
-                    <td className="text-right">{tx.balance !== null ? formatUSD(tx.balance) : '—'}</td>
-                    <td>
+        {/* Wells Fargo transactions card (inline + popout grid) */}
+        {(() => {
+          const renderTransactionsTable = (inPopout: boolean) => (
+            <div
+              className={`grid-scroll overflow-auto rounded-xl border border-[#dcd8ce] dark:border-slate-800 ${
+                inPopout ? 'max-h-[74vh]' : 'max-h-[58vh]'
+              }`}
+            >
+              <table className="spreadsheet-table text-left text-xs">
+                <thead className="sticky top-0 z-10">
+                  <tr>
+                    <th className="whitespace-nowrap">Date</th>
+                    <th className="min-w-[260px]">
+                      <div className="mb-1 text-[11px] font-semibold">Bank description</div>
                       <select
-                        value={effCat}
-                        onChange={(e) => handleOverrideCategory(tx, e.target.value)}
-                        className="rounded border border-[#dcd8ce] bg-[#faf8f4] px-1.5 py-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+                        value={descFilter}
+                        onChange={(e) => setDescFilter(e.target.value)}
+                        aria-label="Filter by description"
+                        className="w-full max-w-[320px] rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-[11px] font-normal dark:border-slate-700 dark:bg-slate-900"
                       >
+                        <option value="ALL">All descriptions</option>
+                        {descriptionOptions.map((d) => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    </th>
+                    <th className="min-w-[170px]">
+                      <div className="mb-1 text-[11px] font-semibold">Category</div>
+                      <select
+                        value={catFilter}
+                        onChange={(e) => setCatFilter(e.target.value)}
+                        aria-label="Filter by category column"
+                        className="w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-[11px] font-normal dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        <option value="ALL">All categories</option>
                         {allCategoryOptions.map((c) => (
                           <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
-                    </td>
-                    <td>
-                      <span className="rounded bg-[#edeae2] px-1.5 py-0.5 text-[10px] font-semibold uppercase dark:bg-slate-800">
-                        {effKind}
-                      </span>
-                    </td>
-                    <td className="max-w-[150px] truncate text-[10.5px] text-[#6b675e] dark:text-slate-400" title={tx.sourceFile || 'Imported'}>
-                      {isNewImport && (
-                        <span className="mr-1 rounded bg-emerald-500/20 px-1 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
-                          NEW
-                        </span>
-                      )}
-                      {tx.sourceFile || '—'}
-                    </td>
+                    </th>
+                    <th className="whitespace-nowrap text-right">Deposit</th>
+                    <th className="whitespace-nowrap text-right">Deduct</th>
+                    <th className="whitespace-nowrap text-right">Balance</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody className="tabular-nums">
+                  {filteredTx.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-xs text-[#6b675e] dark:text-slate-400">
+                        No transactions match the current filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredTx.slice(0, inPopout ? 1000 : 400).map((tx, i) => {
+                      const effCat = getEffectiveCategory(tx, overrides);
+                      const isNewImport = Boolean(recentImportSource && tx.sourceFile === recentImportSource);
+                      const dedAbs = tx.deduct ? Math.abs(toNum(tx.deduct)) : 0;
+                      return (
+                        <tr key={tx.id || i} className={isNewImport ? 'bg-emerald-500/10' : ''}>
+                          <td className="whitespace-nowrap">{tx.date || formatDateNY(tx.date)}</td>
+                          <td className="max-w-[420px] font-medium" title={`${tx.description}${tx.sourceFile ? ` (${tx.sourceFile})` : ''}`}>
+                            <span className="line-clamp-2">{tx.description}</span>
+                            {isNewImport && (
+                              <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                                NEW · {tx.sourceFile}
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <select
+                              value={effCat}
+                              onChange={(e) => handleOverrideCategory(tx, e.target.value)}
+                              className="w-full max-w-[210px] rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+                            >
+                              {allCategoryOptions.map((c) => (
+                                <option key={c} value={c}>{c}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="whitespace-nowrap text-right text-emerald-700 dark:text-emerald-300">
+                            {tx.deposit ? formatUSD(tx.deposit) : '—'}
+                          </td>
+                          <td className="whitespace-nowrap text-right text-rose-700 dark:text-rose-300">
+                            {dedAbs > 0 ? formatUSD(dedAbs) : '—'}
+                          </td>
+                          <td className="whitespace-nowrap text-right font-medium">
+                            {tx.balance !== null && tx.balance !== undefined ? formatUSD(tx.balance) : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          );
+
+          return (
+            <>
+              <div className="space-y-3 rounded-2xl border border-[#e3dfd4] bg-[#faf8f4] p-4 dark:border-slate-800 dark:bg-slate-900/60">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">Wells Fargo transactions</h3>
+                    <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                      Showing {filteredTx.length} row{filteredTx.length === 1 ? '' : 's'} · Use Import Budget (.xlsx) or Import Checking CSV above to load a new file.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGridPopout(true)}
+                    className="touch-target inline-flex items-center gap-1 rounded-xl bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#17613b]"
+                  >
+                    Open full grid
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="wf-top-category-filter" className="block text-[11px] font-bold text-[#4a463f] dark:text-slate-300">
+                    Category
+                  </label>
+                  <select
+                    id="wf-top-category-filter"
+                    value={catFilter}
+                    onChange={(e) => setCatFilter(e.target.value)}
+                    className="w-full rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="ALL">All ({allCategoryOptions.length})</option>
+                    {allCategoryOptions.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {renderTransactionsTable(false)}
+              </div>
+
+              <Modal
+                open={gridPopout}
+                onClose={() => setGridPopout(false)}
+                title={`Wells Fargo transactions — ${formatMonthLabel(month)}`}
+                subtitle={`${filteredTx.length} matching rows · edits save immediately`}
+                size="full"
+              >
+                {renderTransactionsTable(true)}
+              </Modal>
+            </>
+          );
+        })()}
           </>
         )}
       </div>
