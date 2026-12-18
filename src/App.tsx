@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, CreditCard, Flame, ListTodo, Wallet, X } from 'lucide-react';
+import { AlertCircle, Bell, CheckCircle2, CreditCard, Flame, Info, ListTodo, Wallet, X } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext.tsx';
 import { TopHeader } from './components/layout/TopHeader.tsx';
 import { PinGateModal } from './components/layout/PinGateModal.tsx';
@@ -168,8 +168,8 @@ const DashboardShell: React.FC = () => {
         </nav>
       )}
 
-      {/* Toast Stack */}
-      <div className="fixed bottom-18 right-3 z-50 flex max-w-sm flex-col gap-2 sm:bottom-4" aria-live="polite">
+      {/* Toast Stack (z-[90] so notifications remain visible above z-50 modals) */}
+      <div className="fixed bottom-18 right-3 z-[90] flex max-w-sm flex-col gap-2 sm:bottom-4" aria-live="polite">
         {toasts.map((t) => (
           <div
             key={t.id}
@@ -181,7 +181,13 @@ const DashboardShell: React.FC = () => {
                 : 'border-[#dcd8ce] bg-[#faf8f4]/95 text-[#1a1917] dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100'
             }`}
           >
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#1f7a4c] dark:text-emerald-400" />
+            {t.tone === 'error' ? (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            ) : t.tone === 'warning' || t.tone === 'info' ? (
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#1f7a4c] dark:text-emerald-400" />
+            )}
             <div className="min-w-0 flex-1 text-xs">
               <div className="font-bold">{t.title}</div>
               {t.detail && <div className="mt-0.5 opacity-85">{t.detail}</div>}

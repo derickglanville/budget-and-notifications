@@ -60,20 +60,40 @@ export function classifyBankTransaction(description, deposit, deduct) {
 }
 
 function parseFlexibleDate(val) {
-  if (!val) return '';
-  const s = String(val).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const mdy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (mdy) {
-    return `${mdy[3]}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
+  if (!val && val !== 0) return '';
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = val.getUTCFullYear();
+    const m = String(val.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(val.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
-  if (typeof val === 'number') {
+  if (typeof val === 'number' && Number.isFinite(val)) {
     const parsed = XLSX.SSF.parse_date_code(val);
-    if (parsed) {
+    if (parsed && parsed.y >= 1990 && parsed.y <= 2100) {
       return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
     }
   }
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const mdy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})(?:\s.*)?$/);
+  if (mdy) {
+    const yr = mdy[3].length === 2 ? (Number(mdy[3]) >= 70 ? `19${mdy[3]}` : `20${mdy[3]}`) : mdy[3];
+    return `${yr}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
+  }
   return '';
+}
+
+function parseMoneyCell(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  const raw = String(val).trim();
+  if (!raw) return null;
+  const isParensNeg = /^\(.*\)$/.test(raw);
+  const cleaned = raw.replace(/[$,()\s]/g, '');
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  return isParensNeg && num > 0 ? -num : num;
 }
 
 /**
@@ -248,12 +268,16 @@ export function importCheckingCsvContent(csvText, sourceFilename = 'Checking.csv
     throw err;
   }
 
+  const latestDate = staged.reduce((max, r) => (r.date > max ? r.date : max), '');
   return {
     status: 'synced',
+    message: `Imported ${insertedCount} new posted rows (${staged.length} total retained${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename}.`,
     sourceFilename,
     contentHash,
     insertedCount,
+    updatedCount: staged.length - insertedCount,
     retainedCount: staged.length,
+    latestDate: latestDate || null,
     importedAt: startedAt,
   };
 }
@@ -267,46 +291,92 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
   const contentHash = crypto.createHash('sha256').update(buffer).digest('hex');
 
   const priorRun = db
-    .prepare("SELECT id, finished_at FROM job_runs WHERE job_name = 'budget-xlsx-import' AND source_signature = ? AND status = 'success'")
+    .prepare("SELECT id, finished_at, record_count, message FROM job_runs WHERE job_name = 'budget-xlsx-import' AND source_signature = ? AND status = 'success'")
     .get(contentHash);
   if (priorRun) {
+    const latestRow = db.prepare('SELECT MAX(date) AS latest FROM spending_transactions').get();
     return {
       status: 'already_processed',
-      message: `Workbook "${sourceFilename}" matches committed import from ${priorRun.finished_at}.`,
+      message: `Workbook "${sourceFilename}" matches committed import from ${priorRun.finished_at} (${priorRun.record_count} rows already saved).`,
       sourceFilename,
       contentHash,
       insertedCount: 0,
-      retainedCount: 0,
+      updatedCount: 0,
+      retainedCount: priorRun.record_count || 0,
+      latestDate: latestRow?.latest || null,
+      importedAt: priorRun.finished_at,
     };
   }
 
-  const wb = XLSX.read(buffer, { type: 'buffer' });
-  const wsName = wb.SheetNames.find((n) => /wells\s*fargo/i.test(n));
+  const wb = XLSX.read(buffer, { type: 'buffer', cellDates: false });
+  const findHeaderRow = (sheetRows) =>
+    sheetRows.findIndex(
+      (r) =>
+        Array.isArray(r) &&
+        r.some((c) => /date/i.test(String(c || ''))) &&
+        r.some((c) => /desc/i.test(String(c || '')))
+    );
+
+  let wsName = wb.SheetNames.find((n) => /wells\s*fargo/i.test(n));
   if (!wsName) {
-    throw new Error(`Wrong worksheet: "${sourceFilename}" does not contain a "Wells Fargo" worksheet.`);
+    wsName = wb.SheetNames.find((n) => {
+      const sheetRows = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: null });
+      return findHeaderRow(sheetRows.slice(0, 20)) >= 0;
+    });
   }
+  if (!wsName) {
+    throw new Error(
+      `Wrong worksheet: "${sourceFilename}" has [${wb.SheetNames.join(', ')}] and no "Wells Fargo" or Date/Description transaction sheet.`
+    );
+  }
+
   const ws = wb.Sheets[wsName];
   const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null });
   const overridesRow = db.prepare("SELECT value_json FROM spending_meta WHERE key = 'overrides'").get();
   const overrides = overridesRow ? JSON.parse(overridesRow.value_json) : {};
 
-  let headerIdx = rows.findIndex((r) => Array.isArray(r) && r.some((c) => /date/i.test(String(c || ''))) && r.some((c) => /desc/i.test(String(c || ''))));
+  let headerIdx = findHeaderRow(rows);
   if (headerIdx < 0) headerIdx = 0;
+
+  // Map header columns dynamically instead of relying on fixed positional indexes
+  const headerCells = Array.isArray(rows[headerIdx]) ? rows[headerIdx].map((c) => String(c || '').trim().toLowerCase()) : [];
+  const findCol = (re, fallback) => {
+    const idx = headerCells.findIndex((c) => re.test(c));
+    return idx >= 0 ? idx : fallback;
+  };
+  const dateCol = findCol(/\bdate\b/, 0);
+  const descCol = findCol(/desc/, 1);
+  const depositCol = findCol(/deposit|credit|\binflow\b/, 2);
+  const deductCol = findCol(/deduct|withdraw|debit|outflow/, 3);
+  const amountCol = headerCells.findIndex((c) => c === 'amount' || c === 'amt');
+  const balanceCol = findCol(/bal/, 4);
+  const categoryCol = findCol(/cat/, 5);
 
   const staged = [];
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const r = rows[i];
     if (!Array.isArray(r) || r.length < 2) continue;
-    const dateISO = parseFlexibleDate(r[0]);
+    const dateISO = parseFlexibleDate(r[dateCol]);
     if (!dateISO) continue;
-    const description = String(r[1] || '').trim();
+    const description = String(r[descCol] || '').trim();
     if (!description) continue;
-    const deposit = r[2] !== null && r[2] !== '' && Number.isFinite(Number(r[2])) ? Number(r[2]) : null;
-    const deductRaw = r[3] !== null && r[3] !== '' && Number.isFinite(Number(r[3])) ? Number(r[3]) : null;
-    const deduct = deductRaw !== null ? (deductRaw > 0 ? -deductRaw : deductRaw) : null;
-    const balance = r[4] !== null && r[4] !== '' && Number.isFinite(Number(r[4])) ? Number(r[4]) : null;
+
+    let deposit = parseMoneyCell(r[depositCol]);
+    const deductRaw = parseMoneyCell(r[deductCol]);
+    let deduct = deductRaw !== null ? (deductRaw > 0 ? -deductRaw : deductRaw) : null;
+
+    if (deposit === null && deduct === null && amountCol >= 0) {
+      const singleAmt = parseMoneyCell(r[amountCol]);
+      if (singleAmt !== null) {
+        if (singleAmt >= 0) deposit = singleAmt;
+        else deduct = singleAmt;
+      }
+    }
+
+    const balance = parseMoneyCell(r[balanceCol]);
     const classified = classifyBankTransaction(description, deposit, deduct);
     const id = computeTransactionId({ date: dateISO, description, deposit, deduct, balance, sheetRow: i + 1 }, i + 1);
+    const rawCat = String(r[categoryCol] || '').trim();
     staged.push({
       id,
       year: Number(dateISO.slice(0, 4)),
@@ -316,7 +386,7 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
       deposit,
       deduct,
       balance,
-      category: overrides[id] || String(r[5] || classified.category),
+      category: overrides[id] || rawCat || classified.category,
       kind: classified.kind,
       sheetRow: i + 1,
       sourceFile: sourceFilename,
@@ -326,9 +396,20 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
   }
 
   if (staged.length === 0) {
-    throw new Error('No valid Wells Fargo transaction rows found in workbook.');
+    throw new Error(`No valid Wells Fargo transaction rows found in "${sourceFilename}" (sheet "${wsName}").`);
   }
 
+  const findById = db.prepare('SELECT id FROM spending_transactions WHERE id = ?');
+  const findSemantic = db.prepare(`
+    SELECT id FROM spending_transactions
+    WHERE date = ?
+      AND UPPER(TRIM(description)) = UPPER(TRIM(?))
+      AND COALESCE(ROUND(deposit, 2), -99999999) = COALESCE(?, -99999999)
+      AND ABS(COALESCE(ROUND(deduct, 2), 0)) = ABS(COALESCE(?, 0))
+      AND balance IS NOT NULL
+      AND ROUND(balance, 2) = ?
+    LIMIT 1
+  `);
   const insertTx = db.prepare(`
     INSERT INTO spending_transactions (
       id, year, month, date, description, deposit, deduct, balance, category, kind,
@@ -336,33 +417,79 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       source_file = excluded.source_file,
-      import_time = excluded.import_time
+      import_time = excluded.import_time,
+      content_hash = excluded.content_hash
+  `);
+  const updateSemantic = db.prepare(`
+    UPDATE spending_transactions
+    SET source_file = ?, import_time = ?, content_hash = ?
+    WHERE id = ?
   `);
 
   let insertedCount = 0;
+  let updatedCount = 0;
   db.exec('BEGIN IMMEDIATE;');
   try {
     for (const row of staged) {
-      const existing = db.prepare('SELECT id FROM spending_transactions WHERE id = ?').get(row.id);
-      if (!existing) insertedCount++;
-      insertTx.run(
-        row.id,
-        row.year,
-        row.month,
-        row.date,
-        row.description,
-        row.deposit,
-        row.deduct,
-        row.balance,
-        row.category,
-        row.kind,
-        row.sheetRow,
-        row.sourceFile,
-        row.importTime,
-        row.contentHash
-      );
+      const existingById = findById.get(row.id);
+      if (existingById) {
+        updatedCount++;
+        insertTx.run(
+          row.id,
+          row.year,
+          row.month,
+          row.date,
+          row.description,
+          row.deposit,
+          row.deduct,
+          row.balance,
+          row.category,
+          row.kind,
+          row.sheetRow,
+          row.sourceFile,
+          row.importTime,
+          row.contentHash
+        );
+        continue;
+      }
+
+      const existingSemantic =
+        row.balance !== null
+          ? findSemantic.get(
+              row.date,
+              row.description,
+              row.deposit !== null ? Number(row.deposit.toFixed(2)) : null,
+              row.deduct !== null ? Number(row.deduct.toFixed(2)) : null,
+              Number(row.balance.toFixed(2))
+            )
+          : null;
+
+      if (existingSemantic) {
+        updatedCount++;
+        updateSemantic.run(row.sourceFile, row.importTime, row.contentHash, existingSemantic.id);
+      } else {
+        insertedCount++;
+        insertTx.run(
+          row.id,
+          row.year,
+          row.month,
+          row.date,
+          row.description,
+          row.deposit,
+          row.deduct,
+          row.balance,
+          row.category,
+          row.kind,
+          row.sheetRow,
+          row.sourceFile,
+          row.importTime,
+          row.contentHash
+        );
+      }
     }
+    const latestDate = staged.reduce((max, r) => (r.date > max ? r.date : max), '');
     const finishedAt = new Date().toISOString();
+    const msg = `Imported ${insertedCount} new records (${updatedCount} existing matched, ${staged.length} total rows${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename}`;
     db.prepare(`
       INSERT INTO job_runs (id, job_name, status, source_signature, record_count, message, started_at, finished_at)
       VALUES (?, 'budget-xlsx-import', 'success', ?, ?, ?, ?, ?)
@@ -370,24 +497,27 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
       crypto.randomUUID(),
       contentHash,
       staged.length,
-      `Imported ${insertedCount} new rows (${staged.length} retained) from ${sourceFilename}`,
+      msg,
       startedAt,
       finishedAt
     );
     db.exec('COMMIT;');
+
+    return {
+      status: 'synced',
+      message: msg,
+      sourceFilename,
+      contentHash,
+      insertedCount,
+      updatedCount,
+      retainedCount: staged.length,
+      latestDate: latestDate || null,
+      importedAt: finishedAt,
+    };
   } catch (err) {
     db.exec('ROLLBACK;');
     throw err;
   }
-
-  return {
-    status: 'synced',
-    sourceFilename,
-    contentHash,
-    insertedCount,
-    retainedCount: staged.length,
-    importedAt: startedAt,
-  };
 }
 
 /**

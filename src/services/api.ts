@@ -477,7 +477,9 @@ export async function importCheckingCsv(csvText: string, fileName: string) {
     message?: string;
     sourceFilename: string;
     insertedCount: number;
+    updatedCount?: number;
     retainedCount: number;
+    latestDate?: string | null;
     importedAt?: string;
   }>('/helper/import-checking-csv', {
     method: 'POST',
@@ -491,7 +493,9 @@ export async function importBudgetWorkbook(base64: string, fileName: string) {
     message?: string;
     sourceFilename: string;
     insertedCount: number;
+    updatedCount?: number;
     retainedCount: number;
+    latestDate?: string | null;
     importedAt?: string;
   }>('/helper/import-budget-xlsx', {
     method: 'POST',

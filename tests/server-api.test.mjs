@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
+import * as XLSX from 'xlsx';
 import { createApp } from '../server/index.mjs';
 import { buildAdminBillDueDigest, sendAdminBillDueReminder } from '../server/notifications.mjs';
 
@@ -179,5 +180,63 @@ test('Daily 6:30 PM Admin bill due digest formats unpaid bills with balance > 0 
   } finally {
     db.prepare("DELETE FROM notification_log WHERE dedup_key = ?").run(buildAdminBillDueDigest(new Date(), '2099-12-15').dedupKey);
     db.prepare("DELETE FROM admin_months WHERE month = '2099-12'").run();
+  }
+});
+
+test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids shifted-row duplicates, and returns status message', async () => {
+  const { getDb } = await import('../server/db.mjs');
+  const db = getDb();
+  const marker = String(Date.now());
+  const wb1 = XLSX.utils.book_new();
+  const ws1 = XLSX.utils.aoa_to_sheet([
+    ['Date', 'Description', 'Deposit', 'Deduct', 'Balance'],
+    ['12/18/26', `TEST MARKET ${marker}`, '', '$45.50', '$1,200.00'],
+  ]);
+  XLSX.utils.book_append_sheet(wb1, ws1, 'Wells Fargo');
+  const b64_1 = XLSX.write(wb1, { type: 'base64', bookType: 'xlsx' });
+
+  const wb2 = XLSX.utils.book_new();
+  const ws2 = XLSX.utils.aoa_to_sheet([
+    ['Date', 'Description', 'Deposit', 'Deduct', 'Balance'],
+    ['12/19/26', `TEST LATEST ${marker}`, '', '$12.34', '$1,187.66'],
+    ['12/18/26', `TEST MARKET ${marker}`, '', '$45.50', '$1,200.00'],
+  ]);
+  XLSX.utils.book_append_sheet(wb2, ws2, 'Wells Fargo');
+  const b64_2 = XLSX.write(wb2, { type: 'base64', bookType: 'xlsx' });
+
+  try {
+    const res1 = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64: b64_1, fileName: `Budget-New-test1-${marker}.xlsx` }),
+    }).then((r) => r.json());
+    assert.equal(res1.status, 'synced');
+    assert.equal(res1.insertedCount, 1);
+    assert.equal(res1.retainedCount, 1);
+    assert.equal(res1.latestDate, '2026-12-18');
+    assert.ok(res1.message.includes('Imported 1 new records'));
+
+    // Re-importing identical file returns already_processed
+    const dup1 = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64: b64_1, fileName: `Budget-New-test1-${marker}.xlsx` }),
+    }).then((r) => r.json());
+    assert.equal(dup1.status, 'already_processed');
+
+    // Newer workbook prepends a Dec 19 row (shifting Dec 18 row down): Dec 18 is matched semantically (0 duplicate!), Dec 19 inserted!
+    const res2 = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64: b64_2, fileName: `Budget-New-test2-${marker}.xlsx` }),
+    }).then((r) => r.json());
+    assert.equal(res2.status, 'synced');
+    assert.equal(res2.insertedCount, 1);
+    assert.equal(res2.updatedCount, 1);
+    assert.equal(res2.retainedCount, 2);
+    assert.equal(res2.latestDate, '2026-12-19');
+  } finally {
+    db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
+    db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
   }
 });

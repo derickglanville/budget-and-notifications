@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarClock,
+  CheckCircle2,
   CreditCard,
   Download,
   ExternalLink,
@@ -14,6 +15,7 @@ import {
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import {
@@ -48,6 +50,12 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [planItems, setPlanItems] = useState<SpendingPlanItem[]>([]);
   const [lastImport, setLastImport] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [importingKind, setImportingKind] = useState<'xlsx' | 'csv' | null>(null);
+  const [importStatus, setImportStatus] = useState<{
+    state: 'uploading' | 'success' | 'info' | 'error';
+    title: string;
+    detail: string;
+  } | null>(null);
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
@@ -565,44 +573,80 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
     }
   };
 
+  const fileToBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error || new Error('Failed to read selected file.'));
+      reader.readAsDataURL(file);
+    });
+
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportingKind('csv');
+    setImportStatus({
+      state: 'uploading',
+      title: `Uploading ${file.name}...`,
+      detail: 'Validating approved checking CSV transactions and checking for duplicates.',
+    });
     try {
       const csvText = await file.text();
       const res = await importCheckingCsv(csvText, file.name);
-      pushToast({
-        tone: res.status === 'already_processed' ? 'info' : 'success',
-        title: res.status === 'already_processed' ? 'CSV already processed' : 'Checking CSV imported',
-        detail: res.message || `${res.insertedCount} new posted rows (${res.retainedCount} total retained).`,
-      });
-      await loadData(month, scope);
+      const isDup = res.status === 'already_processed';
+      const title = isDup ? 'Checking CSV already processed' : 'Checking CSV import complete';
+      const detail =
+        res.message ||
+        `${res.insertedCount} new posted rows added (${res.retainedCount} total retained${res.latestDate ? `, latest ${res.latestDate}` : ''}).`;
+      setImportStatus({ state: isDup ? 'info' : 'success', title, detail });
+      pushToast({ tone: isDup ? 'info' : 'success', title, detail });
+      const targetMonth = res.latestDate && scope === 'month' ? res.latestDate.slice(0, 7) : month;
+      if (targetMonth !== month) setMonth(targetMonth);
+      await loadData(targetMonth, scope);
     } catch (err) {
-      pushToast({ tone: 'error', title: 'Checking CSV import failed', detail: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      setImportStatus({ state: 'error', title: 'Checking CSV import failed', detail: msg });
+      pushToast({ tone: 'error', title: 'Checking CSV import failed', detail: msg });
+    } finally {
+      setImportingKind(null);
+      e.target.value = '';
     }
-    e.target.value = '';
   };
 
   const handleXlsxUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportingKind('xlsx');
+    setImportStatus({
+      state: 'uploading',
+      title: `Importing ${file.name}...`,
+      detail: 'Reading Excel workbook, matching Wells Fargo rows, and preserving category overrides.',
+    });
     try {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = '';
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      const base64 = btoa(bin);
+      const base64 = await fileToBase64(file);
       const res = await importBudgetWorkbook(base64, file.name);
-      pushToast({
-        tone: res.status === 'already_processed' ? 'info' : 'success',
-        title: res.status === 'already_processed' ? 'Workbook already processed' : 'Budget workbook imported',
-        detail: res.message || `${res.insertedCount} new rows (${res.retainedCount} retained).`,
-      });
-      await loadData(month, scope);
+      const isDup = res.status === 'already_processed';
+      const title = isDup ? 'Workbook already up to date' : 'Budget workbook imported';
+      const detail =
+        res.message ||
+        `${res.insertedCount} new rows uploaded (${res.updatedCount ?? 0} existing matched, ${res.retainedCount} total${res.latestDate ? `, latest ${res.latestDate}` : ''}).`;
+      setImportStatus({ state: isDup ? 'info' : 'success', title, detail });
+      pushToast({ tone: isDup ? 'info' : 'success', title, detail });
+      const targetMonth = res.latestDate && scope === 'month' ? res.latestDate.slice(0, 7) : month;
+      if (targetMonth !== month) setMonth(targetMonth);
+      await loadData(targetMonth, scope);
     } catch (err) {
-      pushToast({ tone: 'error', title: 'Workbook import failed', detail: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      setImportStatus({ state: 'error', title: 'Spreadsheet import failed', detail: msg });
+      pushToast({ tone: 'error', title: 'Workbook import failed', detail: msg });
+    } finally {
+      setImportingKind(null);
+      e.target.value = '';
     }
-    e.target.value = '';
   };
 
   const handleExportCsv = () => {
@@ -692,15 +736,43 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
-            <label className="touch-target inline-flex cursor-pointer items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold hover:bg-[#efece4] dark:border-slate-700 dark:bg-slate-800">
-              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-              Import Budget (.xlsx)
-              <input type="file" accept=".xlsx,.xls" onChange={handleXlsxUpload} className="hidden" />
+            <label
+              className={`touch-target inline-flex items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800 ${
+                importingKind ? 'cursor-wait opacity-60' : 'cursor-pointer hover:bg-[#efece4]'
+              }`}
+            >
+              {importingKind === 'xlsx' ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+              ) : (
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+              )}
+              {importingKind === 'xlsx' ? 'Importing (.xlsx)...' : 'Import Budget (.xlsx)'}
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                disabled={importingKind !== null}
+                onChange={handleXlsxUpload}
+                className="hidden"
+              />
             </label>
-            <label className="touch-target inline-flex cursor-pointer items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold hover:bg-[#efece4] dark:border-slate-700 dark:bg-slate-800">
-              <Upload className="h-3.5 w-3.5 text-[#1f7a4c]" />
-              Import Checking CSV
-              <input type="file" accept=".csv" onChange={handleCsvUpload} className="hidden" />
+            <label
+              className={`touch-target inline-flex items-center gap-1 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800 ${
+                importingKind ? 'cursor-wait opacity-60' : 'cursor-pointer hover:bg-[#efece4]'
+              }`}
+            >
+              {importingKind === 'csv' ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#1f7a4c]" />
+              ) : (
+                <Upload className="h-3.5 w-3.5 text-[#1f7a4c]" />
+              )}
+              {importingKind === 'csv' ? 'Importing CSV...' : 'Import Checking CSV'}
+              <input
+                type="file"
+                accept=".csv"
+                disabled={importingKind !== null}
+                onChange={handleCsvUpload}
+                className="hidden"
+              />
             </label>
             <button
               type="button"
@@ -720,6 +792,46 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
             </button>
           </div>
         </div>
+
+        {/* In-Modal Import Progress & Final Status Banner */}
+        {importStatus && (
+          <div
+            role="status"
+            className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+              importStatus.state === 'error'
+                ? 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                : importStatus.state === 'success'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                : importStatus.state === 'uploading'
+                ? 'border-cyan-300 bg-cyan-50 text-cyan-900 dark:border-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-200'
+                : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {importStatus.state === 'uploading' ? (
+                <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
+              ) : importStatus.state === 'success' ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              ) : (
+                <Info className="mt-0.5 h-4 w-4 shrink-0" />
+              )}
+              <div>
+                <div className="font-bold">{importStatus.title}</div>
+                <div className="mt-0.5 opacity-90">{importStatus.detail}</div>
+              </div>
+            </div>
+            {importStatus.state !== 'uploading' && (
+              <button
+                type="button"
+                onClick={() => setImportStatus(null)}
+                aria-label="Dismiss import status"
+                className="rounded p-0.5 opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Sub-tabs: Spending & Categorization vs Credit-card progress */}
         <div className="flex flex-wrap gap-2 border-b border-[#e3dfd4] pb-2.5 dark:border-slate-800">
