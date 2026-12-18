@@ -77,13 +77,19 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       return '';
     }
   });
-  const [infoDetail, setInfoDetail] = useState<
+  type InfoTarget =
     | { kind: 'category'; category: string }
     | { kind: 'metric'; metric: 'direct' | 'debt' | 'transfer' | 'outflow' | 'deposits' | 'target' }
     | { kind: 'insight'; title: string; detail: string; category?: string }
-    | { kind: 'card-metric'; metric: 'count' | 'balance' | 'change' | 'diff' }
-    | null
-  >(null);
+    | { kind: 'card-metric'; metric: 'count' | 'balance' | 'change' | 'diff' };
+
+  const [infoDetail, setInfoDetail] = useState<InfoTarget | null>(null);
+  const [hoverTip, setHoverTip] = useState<{
+    target: InfoTarget;
+    x: number;
+    yTop: number;
+    yBottom: number;
+  } | null>(null);
 
   useEffect(() => {
     if (open && selectedMonth) setMonth(selectedMonth);
@@ -228,10 +234,10 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
     'Deposit / other': 'Bank deposits and inflows; excluded from direct spending.',
   };
 
-  const infoModalContent = useMemo(() => {
-    if (!infoDetail) return null;
-    if (infoDetail.kind === 'category') {
-      const cat = infoDetail.category;
+  const buildInfoContent = (target: InfoTarget | null) => {
+    if (!target) return null;
+    if (target.kind === 'category') {
+      const cat = target.category;
       const detail = summary.categoryDetails[cat];
       const matchingTx = filteredTx
         .filter((t) => getEffectiveCategory(t, overrides) === cat)
@@ -265,16 +271,16 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       };
     }
 
-    if (infoDetail.kind === 'insight') {
-      const cat = infoDetail.category;
+    if (target.kind === 'insight') {
+      const cat = target.category;
       const matchingTx = cat
         ? filteredTx
             .filter((t) => getEffectiveCategory(t, overrides) === cat)
             .sort((a, b) => Math.abs(toNum(b.deduct)) - Math.abs(toNum(a.deduct)))
         : [];
       return {
-        title: infoDetail.title,
-        subtitle: infoDetail.detail,
+        title: target.title,
+        subtitle: target.detail,
         stats: [
           { label: 'Direct spending', value: formatUSD(summary.directSpending) },
           { label: 'Largest category', value: summary.categoryBreakdown[0]?.category || '—' },
@@ -284,7 +290,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       };
     }
 
-    if (infoDetail.kind === 'card-metric') {
+    if (target.kind === 'card-metric') {
       const cardMetricMap = {
         count: {
           title: 'Cards with a balance',
@@ -307,7 +313,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
           value: formatUSD(cardProgress.adminBillDiff),
         },
       };
-      const cm = cardMetricMap[infoDetail.metric];
+      const cm = cardMetricMap[target.metric];
       return {
         title: cm.title,
         subtitle: cm.subtitle,
@@ -325,23 +331,23 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         title: 'Direct spending',
         subtitle:
           'Sum of checking outflows classified as direct purchases (excluding credit-card/loan payments, own-account transfers, and deposits).',
-        tx: filteredTx.filter((t) => toNum(t.deduct) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'spending'),
+        tx: filteredTx.filter((t) => Math.abs(toNum(t.deduct)) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'spending'),
       },
       debt: {
         title: 'Card and loan payments',
         subtitle:
           'Checking outflows paying down credit cards and loans. Excluded from direct spending to prevent double-counting card charges.',
-        tx: filteredTx.filter((t) => toNum(t.deduct) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'debt'),
+        tx: filteredTx.filter((t) => Math.abs(toNum(t.deduct)) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'debt'),
       },
       transfer: {
         title: 'Own-account transfers',
         subtitle: 'Internal transfers between your checking and savings accounts. Excluded from direct spending.',
-        tx: filteredTx.filter((t) => toNum(t.deduct) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'transfer'),
+        tx: filteredTx.filter((t) => Math.abs(toNum(t.deduct)) > 0 && getEffectiveKind(t, getEffectiveCategory(t, overrides)) === 'transfer'),
       },
       outflow: {
         title: 'Bank outflow shown',
         subtitle: 'Total checking deductions shown in this view (Direct spending + Card/loan payments + Own-account transfers).',
-        tx: filteredTx.filter((t) => toNum(t.deduct) > 0),
+        tx: filteredTx.filter((t) => Math.abs(toNum(t.deduct)) > 0),
       },
       deposits: {
         title: 'Deposits',
@@ -355,7 +361,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         tx: [],
       },
     };
-    const cfg = metricMap[infoDetail.metric];
+    const cfg = metricMap[target.metric];
     const sorted = [...cfg.tx].sort(
       (a, b) => Math.abs(toNum(b.deduct) || toNum(b.deposit)) - Math.abs(toNum(a.deduct) || toNum(a.deposit))
     );
@@ -367,15 +373,15 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         {
           label: 'Total',
           value: formatUSD(
-            infoDetail.metric === 'direct'
+            target.metric === 'direct'
               ? summary.directSpending
-              : infoDetail.metric === 'debt'
+              : target.metric === 'debt'
               ? summary.debtPayments
-              : infoDetail.metric === 'transfer'
+              : target.metric === 'transfer'
               ? summary.ownAccountTransfers
-              : infoDetail.metric === 'outflow'
+              : target.metric === 'outflow'
               ? summary.totalBankOutflow
-              : infoDetail.metric === 'deposits'
+              : target.metric === 'deposits'
               ? summary.totalDeposits
               : directTargetAmount ?? 0
           ),
@@ -384,7 +390,41 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       transactions: sorted.slice(0, 10),
       filterCategory: undefined,
     };
-  }, [cardProgress, directTargetAmount, filteredTx, infoDetail, month, overrides, prevMonthYM, summary]);
+  };
+
+  const infoModalContent = useMemo(
+    () => buildInfoContent(infoDetail),
+    [cardProgress, directTargetAmount, filteredTx, infoDetail, month, overrides, prevMonthYM, summary]
+  );
+
+  const hoverTipContent = useMemo(
+    () => (hoverTip ? buildInfoContent(hoverTip.target) : null),
+    [cardProgress, directTargetAmount, filteredTx, hoverTip, month, overrides, prevMonthYM, summary]
+  );
+
+  const renderInfoButton = (target: InfoTarget, label: string, extraClass = '') => (
+    <button
+      type="button"
+      aria-label={label}
+      onMouseEnter={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        setHoverTip({ target, x: rect.left + rect.width / 2, yTop: rect.top, yBottom: rect.bottom });
+      }}
+      onMouseLeave={() => setHoverTip(null)}
+      onFocus={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        setHoverTip({ target, x: rect.left + rect.width / 2, yTop: rect.top, yBottom: rect.bottom });
+      }}
+      onBlur={() => setHoverTip(null)}
+      onClick={() => {
+        setHoverTip(null);
+        setInfoDetail(target);
+      }}
+      className={`rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-teal-300 ${extraClass}`}
+    >
+      <Info className="h-3.5 w-3.5" />
+    </button>
+  );
 
   const renderCreditCardProgressContent = (inPopout = false) => (
     <div className="space-y-3 rounded-2xl border border-[#e3dfd4] bg-[#faf8f4] p-4 dark:border-slate-800 dark:bg-slate-900/60">
@@ -411,14 +451,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
           <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
             <span>Cards with a balance</span>
-            <button
-              type="button"
-              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'count' })}
-              aria-label="Cards with a balance info"
-              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </button>
+            {renderInfoButton({ kind: 'card-metric', metric: 'count' }, 'Cards with a balance info')}
           </div>
           <div className="mt-0.5 text-base font-bold tabular-nums">{cardProgress.cardsWithBalance}</div>
         </div>
@@ -426,14 +459,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
           <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
             <span>Recorded balance</span>
-            <button
-              type="button"
-              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'balance' })}
-              aria-label="Recorded balance info"
-              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </button>
+            {renderInfoButton({ kind: 'card-metric', metric: 'balance' }, 'Recorded balance info')}
           </div>
           <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(cardProgress.recordedBalance)}</div>
         </div>
@@ -441,14 +467,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
           <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
             <span>Change from {prevMonthYM}</span>
-            <button
-              type="button"
-              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'change' })}
-              aria-label={`Change from ${prevMonthYM} info`}
-              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </button>
+            {renderInfoButton({ kind: 'card-metric', metric: 'change' }, `Change from ${prevMonthYM} info`)}
           </div>
           <div
             className={`mt-0.5 text-base font-bold tabular-nums ${
@@ -466,14 +485,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
           <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
             <span>Admin bill Diff</span>
-            <button
-              type="button"
-              onClick={() => setInfoDetail({ kind: 'card-metric', metric: 'diff' })}
-              aria-label="Admin bill Diff info"
-              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </button>
+            {renderInfoButton({ kind: 'card-metric', metric: 'diff' }, 'Admin bill Diff info')}
           </div>
           <div
             className={`mt-0.5 text-base font-bold tabular-nums ${
@@ -977,14 +989,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
             <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
               <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
                 <span>Direct spending</span>
-                <button
-                  type="button"
-                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'direct' })}
-                  aria-label="Direct spending info"
-                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </button>
+                {renderInfoButton({ kind: 'metric', metric: 'direct' }, 'Direct spending info')}
               </div>
               <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.directSpending)}</div>
             </div>
@@ -992,14 +997,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
             <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
               <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
                 <span>Card and loan payments</span>
-                <button
-                  type="button"
-                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'debt' })}
-                  aria-label="Card and loan payments info"
-                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </button>
+                {renderInfoButton({ kind: 'metric', metric: 'debt' }, 'Card and loan payments info')}
               </div>
               <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.debtPayments)}</div>
             </div>
@@ -1007,14 +1005,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
             <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
               <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
                 <span>Own-account transfers</span>
-                <button
-                  type="button"
-                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'transfer' })}
-                  aria-label="Own-account transfers info"
-                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </button>
+                {renderInfoButton({ kind: 'metric', metric: 'transfer' }, 'Own-account transfers info')}
               </div>
               <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.ownAccountTransfers)}</div>
             </div>
@@ -1022,14 +1013,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
             <div className="rounded-xl border border-[#dcd8ce] bg-[#faf8f4] px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50">
               <div className="flex items-center gap-1 text-[11px] font-medium text-[#5c5953] dark:text-slate-300">
                 <span>Bank outflow shown</span>
-                <button
-                  type="button"
-                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'outflow' })}
-                  aria-label="Bank outflow shown info"
-                  className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-700"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </button>
+                {renderInfoButton({ kind: 'metric', metric: 'outflow' }, 'Bank outflow shown info')}
               </div>
               <div className="mt-0.5 text-base font-bold tabular-nums">{formatUSD(summary.totalBankOutflow)}</div>
             </div>
@@ -1037,14 +1021,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 dark:border-emerald-900 dark:bg-emerald-950/30">
               <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                 <span>Deposits</span>
-                <button
-                  type="button"
-                  onClick={() => setInfoDetail({ kind: 'metric', metric: 'deposits' })}
-                  aria-label="Deposits info"
-                  className="rounded-full p-0.5 text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </button>
+                {renderInfoButton({ kind: 'metric', metric: 'deposits' }, 'Deposits info', '!text-emerald-700 hover:!bg-emerald-100 dark:!text-emerald-300 dark:hover:!bg-emerald-900/60')}
               </div>
               <div className="mt-0.5 text-base font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
                 {formatUSD(summary.totalDeposits)}
@@ -1185,15 +1162,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                           >
                             {c.category}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setInfoDetail({ kind: 'category', category: c.category })}
-                            aria-label={`Details for ${c.category}`}
-                            title={`Inspect ${c.category} details`}
-                            className="shrink-0 rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-800"
-                          >
-                            <Info className="h-3.5 w-3.5" />
-                          </button>
+                          {renderInfoButton({ kind: 'category', category: c.category }, `Details for ${c.category}`, 'shrink-0')}
                         </div>
                         <span className="shrink-0 font-bold tabular-nums">{formatUSD(c.amount)}</span>
                       </div>
@@ -1238,15 +1207,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                             >
                               {cat}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setInfoDetail({ kind: 'category', category: cat })}
-                              aria-label={`Details for ${cat}`}
-                              title={`Inspect ${cat} details`}
-                              className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c] dark:hover:bg-slate-800"
-                            >
-                              <Info className="h-3.5 w-3.5" />
-                            </button>
+                            {renderInfoButton({ kind: 'category', category: cat }, `Details for ${cat}`)}
                           </div>
                           <div className="text-[11px] text-[#6b675e] dark:text-slate-400">{subtext}</div>
                         </div>
@@ -1270,21 +1231,16 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                     Largest direct-spending category:{' '}
                     <strong>{summary.categoryBreakdown[0].category}</strong> (
                     {formatUSD(summary.categoryBreakdown[0].amount)}). Review its largest transactions first.{' '}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setInfoDetail({
-                          kind: 'insight',
-                          title: `Largest Category: ${summary.categoryBreakdown[0].category}`,
-                          detail: `Accounts for ${summary.categoryBreakdown[0].percent.toFixed(1)}% of direct spending (${summary.categoryBreakdown[0].count} transactions).`,
-                          category: summary.categoryBreakdown[0].category,
-                        })
-                      }
-                      aria-label="Largest category details"
-                      className="inline-flex align-middle rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-                    >
-                      <Info className="h-3.5 w-3.5" />
-                    </button>
+                    {renderInfoButton(
+                      {
+                        kind: 'insight',
+                        title: `Largest Category: ${summary.categoryBreakdown[0].category}`,
+                        detail: `Accounts for ${summary.categoryBreakdown[0].percent.toFixed(1)}% of direct spending (${summary.categoryBreakdown[0].count} transactions).`,
+                        category: summary.categoryBreakdown[0].category,
+                      },
+                      'Largest category details',
+                      'inline-flex align-middle'
+                    )}
                   </li>
                 )}
 
@@ -1292,20 +1248,15 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                   A 10% reduction across dining, shopping, and subscriptions would free about{' '}
                   <strong>{formatUSD(discretionarySummary.tenPercent)}</strong> at this pace. Check which purchases can
                   realistically change.{' '}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setInfoDetail({
-                        kind: 'insight',
-                        title: 'Discretionary 10% Savings Opportunity',
-                        detail: `Combined Dining, Shopping & home, Utilities & subscriptions, and Subscription total is ${formatUSD(discretionarySummary.total)}. Trimming 10% frees ${formatUSD(discretionarySummary.tenPercent)}.`,
-                      })
-                    }
-                    aria-label="Discretionary savings details"
-                    className="inline-flex align-middle rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                  </button>
+                  {renderInfoButton(
+                    {
+                      kind: 'insight',
+                      title: 'Discretionary 10% Savings Opportunity',
+                      detail: `Combined Dining, Shopping & home, Utilities & subscriptions, and Subscription total is ${formatUSD(discretionarySummary.total)}. Trimming 10% frees ${formatUSD(discretionarySummary.tenPercent)}.`,
+                    },
+                    'Discretionary savings details',
+                    'inline-flex align-middle'
+                  )}
                 </li>
 
                 {(summary.categoryDetails['Other / review']?.directAmount ?? 0) > 0 && (
@@ -1313,14 +1264,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                     The <strong>Other / review</strong> category has{' '}
                     <strong>{formatUSD(summary.categoryDetails['Other / review'].directAmount)}</strong>. Check these
                     descriptions before relying on category totals.{' '}
-                    <button
-                      type="button"
-                      onClick={() => setInfoDetail({ kind: 'category', category: 'Other / review' })}
-                      aria-label="Other / review category details"
-                      className="inline-flex align-middle rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-                    >
-                      <Info className="h-3.5 w-3.5" />
-                    </button>
+                    {renderInfoButton({ kind: 'category', category: 'Other / review' }, 'Other / review category details', 'inline-flex align-middle')}
                   </li>
                 )}
               </ul>
@@ -1328,14 +1272,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               <div className="space-y-1.5 border-t border-[#e3dfd4] pt-3 dark:border-slate-800">
                 <div className="flex items-center gap-1 text-xs font-bold text-[#1a1917] dark:text-slate-100">
                   <label htmlFor="direct-spending-target">Monthly direct-spending target</label>
-                  <button
-                    type="button"
-                    onClick={() => setInfoDetail({ kind: 'metric', metric: 'target' })}
-                    aria-label="Monthly direct-spending target info"
-                    className="rounded-full p-0.5 text-[#6b675e] hover:bg-[#edeae2] hover:text-[#1f7a4c]"
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                  </button>
+                  {renderInfoButton({ kind: 'metric', metric: 'target' }, 'Monthly direct-spending target info')}
                 </div>
                 <input
                   id="direct-spending-target"
@@ -1558,6 +1495,61 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       >
         {renderCreditCardProgressContent(true)}
       </Modal>
+
+      {/* Instant Hover / Focus Tooltip Popover for all (i) Icons */}
+      {hoverTip && hoverTipContent && (() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const tipWidth = Math.min(340, vw - 24);
+        const left = Math.max(12, Math.min(hoverTip.x - tipWidth / 2, vw - tipWidth - 12));
+        const showBelow = hoverTip.yTop < 240 && vh - hoverTip.yBottom > 200;
+        return (
+          <div
+            role="tooltip"
+            style={{
+              left,
+              width: tipWidth,
+              ...(showBelow
+                ? { top: hoverTip.yBottom + 8 }
+                : { bottom: vh - hoverTip.yTop + 8 }),
+            }}
+            className="pointer-events-none fixed z-[120] rounded-xl border border-slate-700 bg-slate-900/95 p-3 text-left text-xs text-slate-100 shadow-2xl backdrop-blur"
+          >
+            <div className="font-bold text-emerald-300">{hoverTipContent.title}</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">{hoverTipContent.subtitle}</p>
+            {hoverTipContent.stats.length > 0 && (
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                {hoverTipContent.stats.map((st) => (
+                  <div key={st.label} className="rounded-lg bg-slate-800/80 px-2 py-1">
+                    <div className="text-[10px] text-slate-400">{st.label}</div>
+                    <div className="truncate text-[11px] font-bold tabular-nums text-white">{st.value}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {hoverTipContent.transactions.length > 0 && (
+              <div className="mt-2 border-t border-slate-800 pt-1.5">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  Top transactions
+                </div>
+                <div className="space-y-1">
+                  {hoverTipContent.transactions.slice(0, 3).map((tx, idx) => (
+                    <div key={tx.id || idx} className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="truncate text-slate-200">{tx.description}</span>
+                      <span className="shrink-0 font-semibold tabular-nums text-emerald-300">
+                        {tx.deduct ? formatUSD(Math.abs(toNum(tx.deduct))) : formatUSD(toNum(tx.deposit))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="mt-2 text-[10px] text-slate-400">
+              Click icon to view all matching items &amp; filter
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Category & Metric Popout Info Modal */}
       <Modal
