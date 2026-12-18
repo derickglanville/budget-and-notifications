@@ -144,12 +144,16 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   }, [categories, overrides, transactions]);
 
   const descriptionOptions = useMemo(() => {
+    const q = search.trim().toLowerCase();
     const set = new Set<string>();
     transactions.forEach((t) => {
-      if (t.description) set.add(t.description);
+      if (!t.description) return;
+      if (q && !t.description.toLowerCase().includes(q)) return;
+      set.add(t.description);
     });
-    return Array.from(set).sort().slice(0, 120);
-  }, [transactions]);
+    const sorted = Array.from(set).sort();
+    return q ? sorted : sorted.slice(0, 120);
+  }, [search, transactions]);
 
   const filteredTx = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1361,19 +1365,37 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 <thead className="sticky top-0 z-10">
                   <tr>
                     <th className="whitespace-nowrap">Date</th>
-                    <th className="min-w-[260px]">
+                    <th className="min-w-[280px]">
                       <div className="mb-1 text-[11px] font-semibold">Bank description</div>
-                      <select
-                        value={descFilter}
-                        onChange={(e) => setDescFilter(e.target.value)}
-                        aria-label="Filter by description"
-                        className="w-full max-w-[320px] rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-[11px] font-normal dark:border-slate-700 dark:bg-slate-900"
-                      >
-                        <option value="ALL">All descriptions</option>
-                        {descriptionOptions.map((d) => (
-                          <option key={d} value={d}>{d}</option>
-                        ))}
-                      </select>
+                      <div className="flex flex-col gap-1 sm:flex-row sm:items-center">
+                        <div className="relative flex-1">
+                          <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="search"
+                            value={search}
+                            onChange={(e) => {
+                              setSearch(e.target.value);
+                              if (descFilter !== 'ALL') setDescFilter('ALL');
+                            }}
+                            placeholder="Search (e.g. Zelle)..."
+                            aria-label="Search bank descriptions"
+                            className="w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] py-1 pl-6 pr-2 text-[11px] font-normal dark:border-slate-700 dark:bg-slate-900"
+                          />
+                        </div>
+                        <select
+                          value={descFilter}
+                          onChange={(e) => setDescFilter(e.target.value)}
+                          aria-label="Filter by exact description"
+                          className="w-full sm:max-w-[180px] rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2 py-1 text-[11px] font-normal dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <option value="ALL">
+                            All descriptions{search.trim() ? ` (${descriptionOptions.length})` : ''}
+                          </option>
+                          {descriptionOptions.map((d) => (
+                            <option key={d} value={d}>{d}</option>
+                          ))}
+                        </select>
+                      </div>
                     </th>
                     <th className="min-w-[170px]">
                       <div className="mb-1 text-[11px] font-semibold">Category</div>
