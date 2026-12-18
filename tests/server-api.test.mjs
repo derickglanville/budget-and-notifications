@@ -208,15 +208,6 @@ test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids
   XLSX.utils.book_append_sheet(wb1, ws1, 'Wells Fargo');
   const b64_1 = XLSX.write(wb1, { type: 'base64', bookType: 'xlsx' });
 
-  const wb2 = XLSX.utils.book_new();
-  const ws2 = XLSX.utils.aoa_to_sheet([
-    ['Date', 'Description', 'Deposit', 'Deduct', 'Balance'],
-    [46375, `TEST LATEST ${marker}`, '', '$12.34', '$1,187.66'],
-    [46374, `TEST MARKET ${marker}`, '', '$45.50', '$1,200.00'],
-  ]);
-  XLSX.utils.book_append_sheet(wb2, ws2, 'Wells Fargo');
-  const b64_2 = XLSX.write(wb2, { type: 'base64', bookType: 'xlsx' });
-
   try {
     const res1 = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
       method: 'POST',
@@ -237,7 +228,16 @@ test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids
     }).then((r) => r.json());
     assert.equal(dup1.status, 'already_processed');
 
-    // Newer workbook prepends a Dec 19 row (shifting Dec 18 row down): Dec 18 is matched semantically (0 duplicate!), Dec 19 inserted!
+    // Newer workbook prepends a Dec 19 row (shifting Dec 18 row down AND changing Dec 18 balance): Dec 18 is matched semantically (0 duplicate!), Dec 19 inserted!
+    const wb2 = XLSX.utils.book_new();
+    const ws2 = XLSX.utils.aoa_to_sheet([
+      ['Date', 'Description', 'Deposit', 'Deduct', 'Balance'],
+      [46375, `TEST LATEST ${marker}`, '', '$12.34', '$1,187.66'],
+      [46374, `TEST MARKET ${marker}`, '', '$45.50', '$1,150.00'],
+    ]);
+    XLSX.utils.book_append_sheet(wb2, ws2, 'Wells Fargo');
+    const b64_2 = XLSX.write(wb2, { type: 'base64', bookType: 'xlsx' });
+
     const res2 = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -248,6 +248,12 @@ test('POST /api/helper/import-budget-xlsx imports latest records cleanly, avoids
     assert.equal(res2.updatedCount, 1);
     assert.equal(res2.retainedCount, 2);
     assert.equal(res2.latestDate, '2026-12-19');
+    const dec18Rows = db
+      .prepare('SELECT balance, sheet_row FROM spending_transactions WHERE description = ?')
+      .all(`TEST MARKET ${marker}`);
+    assert.equal(dec18Rows.length, 1);
+    assert.equal(dec18Rows[0].balance, 1150);
+    assert.equal(dec18Rows[0].sheet_row, 3);
   } finally {
     db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
     db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);

@@ -701,76 +701,132 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
     throw new Error(`No valid Wells Fargo transaction rows with text descriptions found in "${sourceFilename}" (sheet "${wsName}").`);
   }
 
-  const findById = db.prepare('SELECT id FROM spending_transactions WHERE id = ?');
-  const findSemantic = db.prepare(`
-    SELECT id FROM spending_transactions
-    WHERE date = ?
-      AND UPPER(TRIM(description)) = UPPER(TRIM(?))
-      AND COALESCE(ROUND(deposit, 2), -99999999) = COALESCE(?, -99999999)
-      AND ABS(COALESCE(ROUND(deduct, 2), 0)) = ABS(COALESCE(?, 0))
-      AND balance IS NOT NULL
-      AND ROUND(balance, 2) = ?
-    LIMIT 1
-  `);
+  const normalizeWorkbookDesc = (s) =>
+    String(s || '')
+      .toUpperCase()
+      .replace(/\s+#\s*0\s*$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
   const insertTx = db.prepare(`
     INSERT INTO spending_transactions (
       id, year, month, date, description, deposit, deduct, balance, category, kind,
       sheet_row, source_file, import_time, content_hash
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
+      sheet_row = excluded.sheet_row,
+      balance = excluded.balance,
       source_file = excluded.source_file,
       import_time = excluded.import_time,
       content_hash = excluded.content_hash
   `);
-  const updateSemantic = db.prepare(`
+  const updateMatched = db.prepare(`
     UPDATE spending_transactions
-    SET source_file = ?, import_time = ?, content_hash = ?
+    SET description = ?, deposit = ?, deduct = ?, balance = ?, category = ?, kind = ?,
+        sheet_row = ?, source_file = ?, import_time = ?, content_hash = ?
     WHERE id = ?
   `);
+
+  const minDate = staged.reduce((min, r) => (r.date < min ? r.date : min), staged[0].date);
+  const maxDate = staged.reduce((max, r) => (r.date > max ? r.date : max), staged[0].date);
 
   let insertedCount = 0;
   let updatedCount = 0;
   db.exec('BEGIN IMMEDIATE;');
   try {
+    const existingRows = db
+      .prepare(
+        'SELECT id, date, description, deposit, deduct, balance, category, kind, sheet_row, source_file FROM spending_transactions WHERE date BETWEEN ? AND ?'
+      )
+      .all(minDate, maxDate);
+    const byId = new Map(existingRows.map((r) => [r.id, r]));
+    const byDate = new Map();
+    for (const er of existingRows) {
+      const list = byDate.get(er.date) || [];
+      list.push(er);
+      byDate.set(er.date, list);
+    }
+
+    const consumedIds = new Set();
+    const keptIds = new Set();
+    const unmatched = [];
+
+    // Pass 1: exact ID matches first
     for (const row of staged) {
-      const existingById = findById.get(row.id);
-      if (existingById) {
+      const exact = byId.get(row.id);
+      if (exact && !consumedIds.has(exact.id)) {
+        consumedIds.add(exact.id);
+        keptIds.add(exact.id);
         updatedCount++;
-        insertTx.run(
-          row.id,
-          row.year,
-          row.month,
-          row.date,
+        const preservedCat = overrides[exact.id] || exact.category || row.category;
+        updateMatched.run(
           row.description,
           row.deposit,
           row.deduct,
           row.balance,
-          row.category,
+          preservedCat,
           row.kind,
           row.sheetRow,
           row.sourceFile,
           row.importTime,
-          row.contentHash
+          row.contentHash,
+          exact.id
         );
-        continue;
+      } else {
+        unmatched.push(row);
+      }
+    }
+
+    // Pass 2: semantic matches (handles shifted rows AND updated running balances)
+    for (const row of unmatched) {
+      const normRow = normalizeWorkbookDesc(row.description);
+      const rowDep = row.deposit !== null && row.deposit !== undefined ? Number(row.deposit.toFixed(2)) : 0;
+      const rowDed = row.deduct !== null && row.deduct !== undefined ? Math.abs(Number(row.deduct.toFixed(2))) : 0;
+      const rowBal = row.balance !== null && row.balance !== undefined ? Number(row.balance.toFixed(2)) : null;
+
+      const candidates = (byDate.get(row.date) || []).filter((c) => {
+        if (consumedIds.has(c.id)) return false;
+        const cDep = c.deposit !== null && c.deposit !== undefined ? Number(Number(c.deposit).toFixed(2)) : 0;
+        const cDed = c.deduct !== null && c.deduct !== undefined ? Math.abs(Number(Number(c.deduct).toFixed(2))) : 0;
+        if (Math.abs(cDep - rowDep) > 0.01 || Math.abs(cDed - rowDed) > 0.01) return false;
+        const normCand = normalizeWorkbookDesc(c.description);
+        if (!normCand || !normRow) return false;
+        if (normCand === normRow) return true;
+        const minLen = Math.min(normCand.length, normRow.length);
+        return minLen >= 20 && (normRow.startsWith(normCand) || normCand.startsWith(normRow));
+      });
+
+      let chosen = null;
+      if (candidates.length > 0) {
+        if (rowBal !== null) {
+          chosen = candidates.find(
+            (c) => c.balance !== null && Math.abs(Number(Number(c.balance).toFixed(2)) - rowBal) <= 0.01
+          );
+        }
+        if (!chosen) chosen = candidates[0];
       }
 
-      const existingSemantic =
-        row.balance !== null
-          ? findSemantic.get(
-              row.date,
-              row.description,
-              row.deposit !== null ? Number(row.deposit.toFixed(2)) : null,
-              row.deduct !== null ? Number(row.deduct.toFixed(2)) : null,
-              Number(row.balance.toFixed(2))
-            )
-          : null;
-
-      if (existingSemantic) {
+      if (chosen) {
+        consumedIds.add(chosen.id);
+        keptIds.add(chosen.id);
         updatedCount++;
-        updateSemantic.run(row.sourceFile, row.importTime, row.contentHash, existingSemantic.id);
+        const preservedCat = overrides[chosen.id] || chosen.category || row.category;
+        updateMatched.run(
+          row.description,
+          row.deposit,
+          row.deduct,
+          row.balance,
+          preservedCat,
+          row.kind,
+          row.sheetRow,
+          row.sourceFile,
+          row.importTime,
+          row.contentHash,
+          chosen.id
+        );
       } else {
         insertedCount++;
+        keptIds.add(row.id);
         insertTx.run(
           row.id,
           row.year,
@@ -787,6 +843,17 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
           row.importTime,
           row.contentHash
         );
+      }
+    }
+
+    // For full workbook snapshots, prune superseded older workbook/CSV duplicates within the covered date range
+    if (staged.length >= 50) {
+      const deleteTx = db.prepare('DELETE FROM spending_transactions WHERE id = ?');
+      for (const er of existingRows) {
+        if (keptIds.has(er.id)) continue;
+        if (/^(?:Budget-New.*\.xlsx|Checking.*\.csv)$/i.test(String(er.source_file || ''))) {
+          deleteTx.run(er.id);
+        }
       }
     }
     const latestDate = staged.reduce((max, r) => (r.date > max ? r.date : max), '');
