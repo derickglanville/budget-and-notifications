@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -6,14 +6,24 @@ import {
   ChevronRight,
   Flame,
   Plus,
+  RefreshCw,
   Trash2,
   Truck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import type { HomeHeatingOilState, OilDelivery, OilGaugeReading } from '../../types/index.ts';
-import { formatDateNY } from '../../utils/dates.ts';
+import { formatDateNY, getTodayNY } from '../../utils/dates.ts';
 import { formatUSD, round2, toNum } from '../../utils/money.ts';
-import { analyzeOilReadings, DEFAULT_TANK_CAPACITY, percentToGallons } from '../../utils/oilMath.ts';
+import {
+  analyzeOilReadings,
+  computeAnnualDeliveries,
+  computeLiveGaugeProjection,
+  computeMonthlyUseEstimates,
+  computeOilUseIntervals7Day,
+  DEFAULT_TANK_CAPACITY,
+  gallonsToPercent,
+  percentToGallons,
+} from '../../utils/oilMath.ts';
 import { Modal } from '../layout/Modal.tsx';
 
 type OilTab =
@@ -29,10 +39,14 @@ type OilTab =
   | 'save-energy';
 
 export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { clientState, updateClientState, pushToast } = useApp();
+  const { clientState, updateClientState, syncLatest, pushToast } = useApp();
   const [tab, setTab] = useState<OilTab>('overview');
   const [expandedWeatherIds, setExpandedWeatherIds] = useState<Record<string, boolean>>({});
   const [summaryCollapsed, setSummaryCollapsed] = useState(false);
+  const [gaugeHistoryOffset, setGaugeHistoryOffset] = useState(0); // 0 = live historical-burn estimate, 1..N = prior saved readings
+  const [selectedMonthlyYear, setSelectedMonthlyYear] = useState<number | undefined>(undefined);
+  const [refreshing, setRefreshing] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Add reading / photo workflow state
   const [newReading, setNewReading] = useState({
@@ -66,6 +80,55 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
   };
 
   const analysis = useMemo(() => analyzeOilReadings(oilState), [oilState]);
+  const todayISO = getTodayNY();
+  const currentYearNum = Number(todayISO.slice(0, 4));
+  const liveProjection = useMemo(
+    () => computeLiveGaugeProjection(oilState, analysis, todayISO),
+    [oilState, analysis, todayISO]
+  );
+  const use7DayChart = useMemo(
+    () => computeOilUseIntervals7Day(analysis.intervals, 6),
+    [analysis.intervals]
+  );
+  const monthlyUse = useMemo(
+    () => computeMonthlyUseEstimates(oilState.deliveries || [], selectedMonthlyYear),
+    [oilState.deliveries, selectedMonthlyYear]
+  );
+  const annualDeliveries = useMemo(
+    () => computeAnnualDeliveries(oilState.deliveries || [], currentYearNum),
+    [oilState.deliveries, currentYearNum]
+  );
+
+  // Ordered readings newest-first for gauge history stepping (offset 0 = live estimate)
+  const sortedReadingsDesc = useMemo(
+    () =>
+      [...(oilState.readings || [])].sort((a, b) =>
+        `${b.date}T${b.time || '00:00'}`.localeCompare(`${a.date}T${a.time || '00:00'}`)
+      ),
+    [oilState.readings]
+  );
+  const maxGaugeOffset = sortedReadingsDesc.length;
+  const clampedOffset = Math.min(gaugeHistoryOffset, maxGaugeOffset);
+  const selectedHistoricalReading = clampedOffset > 0 ? sortedReadingsDesc[clampedOffset - 1] : null;
+  const displayGallons = selectedHistoricalReading
+    ? percentToGallons(selectedHistoricalReading.percent, analysis.capacity)
+    : liveProjection.estimatedGallons;
+  const displayPercent = selectedHistoricalReading
+    ? round2(selectedHistoricalReading.percent)
+    : liveProjection.estimatedPercent;
+
+  const handleRefreshReadings = async () => {
+    setRefreshing(true);
+    try {
+      await syncLatest();
+      setGaugeHistoryOffset(0);
+      pushToast({ tone: 'success', title: 'Tank readings refreshed', detail: 'Synced latest oil readings & deliveries.' });
+    } catch {
+      pushToast({ tone: 'info', title: 'Local tank data active', detail: 'Using locally stored Home Heating Oil records.' });
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -162,31 +225,36 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
 
   const tabs: { id: OilTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
-    { id: 'readings', label: `Tank Readings (${oilState.readings.length})` },
-    { id: 'deliveries', label: `Deliveries (${oilState.deliveries.length})` },
     { id: 'prices', label: 'Local Prices' },
     { id: 'price-changes', label: 'Price Changes' },
     { id: 'efficiency', label: 'Efficiency Review' },
     { id: 'siding', label: 'Siding Investment' },
+    { id: 'deliveries', label: `Deliveries (${oilState.deliveries.length})` },
+    { id: 'readings', label: `Tank Readings (${oilState.readings.length})` },
     { id: 'boiler', label: 'Boiler Maintenance' },
     { id: 'zones', label: 'Heating System & Zones' },
     { id: 'save-energy', label: 'Save Energy' },
   ];
 
-  // Cold-season readings (Sep-Apr) ascending for chart
-  const chartReadings = useMemo(() => [...analysis.intervals].reverse(), [analysis.intervals]);
-
-  // Simple projection assuming ~2.2 gal/day average cold-season use without future deliveries
-  const avgBurnRate = 2.2;
-  const daysTo25 = Math.max(
-    0,
-    Math.round((analysis.currentEstimatedGallons - analysis.capacity * 0.25) / avgBurnRate)
-  );
-  const daysTo20 = Math.max(
-    0,
-    Math.round((analysis.currentEstimatedGallons - analysis.capacity * 0.2) / avgBurnRate)
-  );
-  const daysToEmpty = Math.max(0, Math.round(analysis.currentEstimatedGallons / avgBurnRate));
+  // Dial SVG arc geometry for semi-circular fuel tank gauge (-180 deg = E, 0 deg = F)
+  const dialR = 54;
+  const dialCx = 80;
+  const dialCy = 76;
+  const polar = (pct: number, r = dialR) => {
+    const clamped = Math.max(0, Math.min(100, pct));
+    const rad = Math.PI - (clamped / 100) * Math.PI;
+    return {
+      x: dialCx + r * Math.cos(rad),
+      y: dialCy - r * Math.sin(rad),
+    };
+  };
+  const arcPath = (fromPct: number, toPct: number, r = dialR) => {
+    const p1 = polar(fromPct, r);
+    const p2 = polar(toPct, r);
+    return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${r} ${r} 0 0 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+  };
+  const needleTip = polar(displayPercent, dialR - 6);
+  const reserveEnd = Math.min(displayPercent, 25);
 
   return (
     <Modal
@@ -198,211 +266,500 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
       allowPopout
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap gap-1.5 border-b border-[#e3dfd4] pb-3 dark:border-slate-800">
-          {tabs.map((t) => (
+        {/* Top Tab Navigation & Quick Actions */}
+        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#e3dfd4] pb-3 dark:border-slate-800">
+          <div className="flex flex-wrap gap-1.5">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`touch-target rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  tab === t.id
+                    ? 'bg-[#0f4c75] text-white shadow-sm dark:bg-[#1f7a4c]'
+                    : 'bg-[#edeae2] text-[#3a3834] hover:bg-[#e3dfd4] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
-              className={`touch-target rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
-                tab === t.id
-                  ? 'bg-[#1f7a4c] text-white'
-                  : 'bg-[#edeae2] text-[#4a463f] hover:bg-[#e3dfd4] dark:bg-slate-800 dark:text-slate-300'
-              }`}
+              onClick={() => {
+                setTab('readings');
+                setTimeout(() => photoInputRef.current?.click(), 50);
+              }}
+              className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
             >
-              {t.label}
+              <Camera className="h-3.5 w-3.5" />
+              Read Gauge Photo
             </button>
-          ))}
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={handleRefreshReadings}
+              className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-[#dcd8ce] bg-[#efece4] px-3 py-1.5 text-xs font-semibold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              Refresh tank readings
+            </button>
+          </div>
         </div>
 
         {tab === 'overview' && (
           <div className="space-y-4">
-            <div className="rounded-xl border border-[#e3dfd4] bg-[#efece4] p-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => setSummaryCollapsed((c) => !c)}
-                className="flex w-full items-center justify-between text-sm font-bold"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#dcd8ce] bg-[#efece4] px-3 py-1.5 text-xs font-bold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
               >
-                <span className="flex items-center gap-2">
-                  {summaryCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                  Tank Estimate &amp; Gauge Summary
-                </span>
-                <span className="text-xs font-normal text-[#6b675e]">
-                  {analysis.currentEstimatedPercent.toFixed(1)}% ({analysis.currentEstimatedGallons.toFixed(1)} / {analysis.capacity} gal)
-                </span>
+                {summaryCollapsed ? 'Show oil summary' : 'Hide oil summary'}
+                {summaryCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
               </button>
-
-              {!summaryCollapsed && (
-                <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3">
-                  {/* Visual Gauge */}
-                  <div className="flex items-center gap-4 rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-4 dark:border-slate-700 dark:bg-slate-900">
-                    <div className="relative h-28 w-14 overflow-hidden rounded-lg border-2 border-slate-400 bg-[#edeae2] dark:bg-slate-800">
-                      <div
-                        className={`absolute bottom-0 left-0 right-0 transition-all ${
-                          analysis.currentEstimatedPercent < 25 ? 'bg-rose-500' : 'bg-amber-500'
-                        }`}
-                        style={{ height: `${Math.min(100, Math.max(0, analysis.currentEstimatedPercent))}%` }}
-                      />
-                      <div className="absolute bottom-[25%] left-0 right-0 border-t border-dashed border-rose-700" title="25% Reserve" />
-                    </div>
-                    <div className="space-y-1 text-xs">
-                      <div className="text-2xl font-bold tabular-nums">{analysis.currentEstimatedPercent.toFixed(1)}%</div>
-                      <div className="font-semibold tabular-nums">
-                        {analysis.currentEstimatedGallons.toFixed(1)} gal remaining
-                      </div>
-                      <div className="text-[11px] text-[#6b675e]">
-                        {analysis.isProjectedFromDelivery
-                          ? 'Derived from latest verified reading + subsequent delivery (not a fresh physical reading)'
-                          : `Latest physical reading: ${analysis.latestReading ? `${formatDateNY(analysis.latestReading.date)} ${analysis.latestReading.time}` : '—'}`}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Latest Delivery & YTD */}
-                  <div className="space-y-2 rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-4 text-xs dark:border-slate-700 dark:bg-slate-900">
-                    <div className="font-bold text-[#4a463f] dark:text-slate-200">Latest Delivery &amp; YTD</div>
-                    {analysis.latestDelivery ? (
-                      <>
-                        <div>
-                          Date: <strong>{formatDateNY(analysis.latestDelivery.date)}</strong> ·{' '}
-                          <strong>{analysis.latestDelivery.gallons} gal</strong>
-                        </div>
-                        <div>Vendor: {analysis.latestDelivery.company || 'Not specified'}</div>
-                      </>
-                    ) : (
-                      <div>No deliveries recorded</div>
-                    )}
-                    <div className="border-t border-[#e3dfd4] pt-2 dark:border-slate-800">
-                      YTD Delivered: <strong>{analysis.ytdDeliveredGallons} gal</strong> ({formatUSD(analysis.ytdDeliveredCost)})
-                    </div>
-                  </div>
-
-                  {/* Cold-Season Projection */}
-                  <div className="space-y-2 rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-4 text-xs dark:border-slate-700 dark:bg-slate-900">
-                    <div className="font-bold text-[#4a463f] dark:text-slate-200">Cold-Season Tank Projection</div>
-                    <div>25% Reserve ({(analysis.capacity * 0.25).toFixed(1)} gal): ~<strong>{daysTo25} days</strong></div>
-                    <div>20% Low ({(analysis.capacity * 0.2).toFixed(1)} gal): ~<strong>{daysTo20} days</strong></div>
-                    <div>Empty Threshold: ~<strong>{daysToEmpty} days</strong></div>
-                    <p className="text-[10px] text-[#6b675e]">
-                      Assumes ~{avgBurnRate} gal/day seasonal burn without future deliveries; weather/HDD varies actual use.
-                    </p>
-                  </div>
-                </div>
-              )}
             </div>
 
-            {/* Cold-Season Usage Chart */}
-            <div className="rounded-xl border border-[#dcd8ce] bg-gradient-to-b from-[#faf8f4] to-[#f1ede3] p-4 shadow-sm dark:border-slate-700/80 dark:from-slate-900 dark:to-slate-950">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold">Cold-Season Gauge &amp; Interval Usage (Sep–Apr)</h3>
-                <div className="flex items-center gap-3 text-[11px]">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
-                    <span className="h-2.5 w-2.5 rounded-full bg-orange-500 shadow-[0_0_8px_#f97316]" />
-                    Tank Level (%)
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-rose-600 dark:text-rose-400">
-                    <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-rose-500" />
-                    25% Reserve
-                  </span>
+            {!summaryCollapsed && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Left Column: Analog Gauge Card + Previous/Forward Stepping */}
+                <div className="flex flex-col gap-2 lg:col-span-4">
+                  <div
+                    className={`rounded-xl px-3 py-1.5 text-center text-xs font-bold shadow-sm ${
+                      displayPercent <= 25
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-amber-300 text-slate-900 dark:bg-amber-400/90 dark:text-slate-950'
+                    }`}
+                  >
+                    {selectedHistoricalReading
+                      ? `Historical reading (${selectedHistoricalReading.date})`
+                      : 'Remaining oil in tank'}
+                  </div>
+
+                  <div className="flex flex-1 flex-col justify-between rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                    <div>
+                      <div className="text-xs font-semibold text-[#5c5953] dark:text-slate-400">
+                        {selectedHistoricalReading ? 'Recorded gauge reading' : 'Estimated tank level'}
+                      </div>
+                      <div className="mt-1 flex items-baseline gap-2">
+                        <span className="text-3xl font-extrabold tabular-nums tracking-tight text-[#1a1917] dark:text-white">
+                          {displayPercent.toFixed(1)}%
+                        </span>
+                        <span className="text-xs font-semibold tabular-nums text-[#5c5953] dark:text-slate-300">
+                          {Math.round(displayGallons)} gal {selectedHistoricalReading ? 'measured' : 'estimated'}
+                        </span>
+                      </div>
+
+                      {/* Semi-Circular Tank Gauge */}
+                      <div className="my-2 flex justify-center">
+                        <svg viewBox="0 0 160 92" className="w-56 select-none" role="img" aria-label={`Tank gauge ${displayPercent.toFixed(1)} percent`}>
+                          {/* Full background arc */}
+                          <path
+                            d={arcPath(0, 100)}
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="12"
+                            strokeLinecap="round"
+                            className="text-slate-200 dark:text-slate-800"
+                          />
+                          {/* Active level arc */}
+                          {displayPercent > 25 && (
+                            <path
+                              d={arcPath(25, displayPercent)}
+                              fill="none"
+                              stroke="#0f766e"
+                              strokeWidth="12"
+                              strokeLinecap="butt"
+                            />
+                          )}
+                          {/* Red <= 25% reserve arc */}
+                          {reserveEnd > 0 && (
+                            <path
+                              d={arcPath(0, reserveEnd)}
+                              fill="none"
+                              stroke="#dc2626"
+                              strokeWidth="12"
+                              strokeLinecap="round"
+                            />
+                          )}
+                          {/* Fraction labels & ticks */}
+                          {[
+                            { pct: 0, label: 'E' },
+                            { pct: 12.5, label: '1/8' },
+                            { pct: 25, label: '1/4' },
+                            { pct: 37.5, label: '3/8' },
+                            { pct: 50, label: '1/2' },
+                            { pct: 62.5, label: '5/8' },
+                            { pct: 75, label: '3/4' },
+                            { pct: 87.5, label: '7/8' },
+                            { pct: 100, label: 'F' },
+                          ].map((tk) => {
+                            const outer = polar(tk.pct, dialR + 9);
+                            const inner = polar(tk.pct, dialR + 4);
+                            const lbl = polar(tk.pct, dialR + 17);
+                            return (
+                              <g key={tk.label}>
+                                <line
+                                  x1={inner.x}
+                                  y1={inner.y}
+                                  x2={outer.x}
+                                  y2={outer.y}
+                                  stroke="currentColor"
+                                  strokeWidth="1"
+                                  className="text-slate-400 dark:text-slate-500"
+                                />
+                                <text
+                                  x={lbl.x}
+                                  y={lbl.y + 2.5}
+                                  textAnchor="middle"
+                                  fontSize="7"
+                                  fontWeight="700"
+                                  fill="currentColor"
+                                  className="text-[#4a463f] dark:text-slate-300"
+                                >
+                                  {tk.label}
+                                </text>
+                              </g>
+                            );
+                          })}
+                          {/* Red needle pointer */}
+                          <line
+                            x1={dialCx}
+                            y1={dialCy}
+                            x2={needleTip.x}
+                            y2={needleTip.y}
+                            stroke="#dc2626"
+                            strokeWidth="2.6"
+                            strokeLinecap="round"
+                          />
+                          <circle cx={dialCx} cy={dialCy} r="4.5" fill="#dc2626" stroke="#ffffff" strokeWidth="1.5" />
+                        </svg>
+                      </div>
+
+                      {/* Linear fill progress bar */}
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            displayPercent <= 25 ? 'bg-rose-600' : 'bg-[#0f766e] dark:bg-teal-500'
+                          }`}
+                          style={{ width: `${Math.max(2, Math.min(100, displayPercent))}%` }}
+                        />
+                      </div>
+
+                      <div className="mt-2.5 text-[11px] leading-relaxed text-[#5c5953] dark:text-slate-400">
+                        {selectedHistoricalReading ? (
+                          <>
+                            Snapshot {selectedHistoricalReading.date} {selectedHistoricalReading.time || ''} ·{' '}
+                            {selectedHistoricalReading.note || 'Physical gauge record'}
+                          </>
+                        ) : (
+                          <>
+                            25% reserve around <strong>{liveProjection.reserve25DateISO || '—'}</strong> ·{' '}
+                            {liveProjection.daysSinceLastGauge !== null
+                              ? `last gauge ${liveProjection.daysSinceLastGauge} day${liveProjection.daysSinceLastGauge === 1 ? '' : 's'} ago`
+                              : 'no physical gauge yet'}
+                            <div className="mt-0.5 text-[10.5px] opacity-85">
+                              Auto-adjusted at ~{liveProjection.dailyBurnRate} gal/day historical pace
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={clampedOffset >= maxGaugeOffset}
+                        onClick={() => setGaugeHistoryOffset((o) => Math.min(maxGaugeOffset, o + 1))}
+                        className="rounded-lg border border-[#dcd8ce] bg-[#efece4] px-3 py-1.5 text-xs font-semibold hover:bg-[#e3dfd4] disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        ← Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clampedOffset <= 0}
+                        onClick={() => setGaugeHistoryOffset((o) => Math.max(0, o - 1))}
+                        className="rounded-lg border border-[#dcd8ce] bg-[#efece4] px-3 py-1.5 text-xs font-semibold hover:bg-[#e3dfd4] disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        Forward →
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Column: Top KPI Strip + Oil Use Over Time Bar Chart */}
+                <div className="flex flex-col rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm lg:col-span-8 dark:border-slate-800 dark:bg-slate-900/70">
+                  <div className="grid grid-cols-3 gap-3 border-b border-[#e3dfd4] pb-3 dark:border-slate-800">
+                    <div>
+                      <div className="text-[11px] font-medium text-[#5c5953] dark:text-slate-400">Tank capacity</div>
+                      <div className="mt-0.5 text-lg font-extrabold tabular-nums">{analysis.capacity} gal</div>
+                    </div>
+                    <div className="border-l border-[#e3dfd4] pl-3 dark:border-slate-800">
+                      <div className="text-[11px] font-medium text-[#5c5953] dark:text-slate-400">Latest delivery</div>
+                      <div className="mt-0.5 text-lg font-extrabold tabular-nums">
+                        {analysis.latestDelivery ? `${analysis.latestDelivery.gallons} gal` : '—'}
+                      </div>
+                      <div className="text-[10.5px] text-[#6b675e] dark:text-slate-400">
+                        {analysis.latestDelivery?.date || 'No deliveries'}
+                      </div>
+                    </div>
+                    <div className="border-l border-[#e3dfd4] pl-3 dark:border-slate-800">
+                      <div className="text-[11px] font-medium text-[#5c5953] dark:text-slate-400">
+                        {currentYearNum} delivered
+                      </div>
+                      <div className="mt-0.5 text-lg font-extrabold tabular-nums">
+                        {annualDeliveries.currentYearSummary.gallons || analysis.ytdDeliveredGallons} gal
+                      </div>
+                      <div className="text-[10.5px] tabular-nums text-[#6b675e] dark:text-slate-400">
+                        {formatUSD(annualDeliveries.currentYearSummary.cost || analysis.ytdDeliveredCost)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Oil use over time (7-day normalized bars + 3-week dashed average) */}
+                  <div className="mt-3 flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">Oil use over time</h3>
+                      <p className="text-[11px] text-[#6b675e] dark:text-slate-400">
+                        Gauge-derived gallons per 7 days · each bar ends on the reading date
+                      </p>
+                    </div>
+                    {use7DayChart.latestInterval && (
+                      <span className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-300">
+                        Latest: {use7DayChart.latestInterval.gallonsUsed.toFixed(1)} gal in {use7DayChart.latestInterval.elapsedDays} days
+                      </span>
+                    )}
+                  </div>
+
+                  {use7DayChart.bars.length === 0 ? (
+                    <div className="my-6 rounded-xl border border-dashed border-[#dcd8ce] p-6 text-center text-xs text-[#6b675e] dark:border-slate-700">
+                      Add at least two multi-day gauge readings to chart 7-day usage intervals.
+                    </div>
+                  ) : (
+                    <>
+                      {(() => {
+                        const maxVal = Math.max(
+                          60,
+                          ...use7DayChart.bars.map((b) => Math.ceil((b.gallonsPer7Days + 10) / 10) * 10)
+                        );
+                        const yTicks = [0, Math.round(maxVal / 2), maxVal];
+                        const avgPct =
+                          use7DayChart.priorThreeWeekAvg !== null
+                            ? Math.min(98, (use7DayChart.priorThreeWeekAvg / maxVal) * 100)
+                            : null;
+                        return (
+                          <div className="relative mt-4 h-44 pl-8 pr-2">
+                            {/* Grid lines */}
+                            {yTicks.map((val) => {
+                              const bottomPct = (val / maxVal) * 100;
+                              return (
+                                <div
+                                  key={val}
+                                  style={{ bottom: `${20 + bottomPct * 0.8}%` }}
+                                  className="pointer-events-none absolute left-0 right-0 flex items-center"
+                                >
+                                  <span className="w-7 pr-1.5 text-right text-[10px] font-semibold tabular-nums text-[#6b675e] dark:text-slate-400">
+                                    {val}
+                                  </span>
+                                  <div className="flex-1 border-b border-dashed border-slate-200 dark:border-slate-800" />
+                                </div>
+                              );
+                            })}
+
+                            {/* Prior 3-week average dashed line */}
+                            {avgPct !== null && (
+                              <div
+                                style={{ bottom: `${20 + avgPct * 0.8}%` }}
+                                className="pointer-events-none absolute left-8 right-2 z-10 border-t-2 border-dashed border-rose-700/80 dark:border-rose-400"
+                              />
+                            )}
+
+                            {/* Bars */}
+                            <div className="relative flex h-full items-end justify-around gap-3 pb-5 pt-4">
+                              {use7DayChart.bars.map((b) => {
+                                const heightPct = Math.max(6, (b.gallonsPer7Days / maxVal) * 100);
+                                return (
+                                  <div key={b.id} className="group flex h-full flex-1 flex-col items-center justify-end">
+                                    <div className="mb-1 text-[11px] font-bold tabular-nums text-[#1a1917] dark:text-slate-100">
+                                      {b.gallonsPer7Days.toFixed(1)}
+                                    </div>
+                                    <div
+                                      style={{ height: `${heightPct}%` }}
+                                      title={`${b.date}: ${b.gallonsPer7Days.toFixed(1)} gal/7d (${b.gallonsUsed} gal in ${b.elapsedDays} days)`}
+                                      className={`w-full max-w-[54px] rounded-t-lg shadow-sm transition-all ${
+                                        b.isLatest
+                                          ? 'bg-gradient-to-b from-amber-400 to-orange-500'
+                                          : 'bg-gradient-to-b from-sky-400 to-cyan-700'
+                                      }`}
+                                    />
+                                    <span className="mt-1.5 text-[10.5px] font-semibold tabular-nums text-[#5c5953] dark:text-slate-400">
+                                      {b.label}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 text-[#5c5953] dark:text-slate-300">
+                          <span className="h-2.5 w-2.5 rounded-full bg-cyan-600" />
+                          Reading intervals
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-[#5c5953] dark:text-slate-300">
+                          <span className="h-2.5 w-2.5 rounded-full bg-orange-500" />
+                          Latest interval
+                        </span>
+                        {use7DayChart.priorThreeWeekAvg !== null && (
+                          <span className="font-bold text-rose-700 dark:text-rose-400">
+                            Dashed line: prior 3-week average {use7DayChart.priorThreeWeekAvg.toFixed(1)} gal
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
-              <svg viewBox="0 0 720 200" className="mt-2 h-48 w-full select-none" role="img" aria-label="Home heating oil gauge level chart">
-                <defs>
-                  <linearGradient id="oilTankGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#f97316" stopOpacity="0.38" />
-                    <stop offset="70%" stopColor="#fbbf24" stopOpacity="0.1" />
-                    <stop offset="100%" stopColor="#fbbf24" stopOpacity="0.01" />
-                  </linearGradient>
-                  <filter id="oilLineGlow" x="-10%" y="-20%" width="120%" height="140%">
-                    <feDropShadow dx="0" dy="2" stdDeviation="2.5" floodColor="#f97316" floodOpacity="0.35" />
-                  </filter>
-                </defs>
-                {[0, 25, 50, 75, 100].map((pct) => {
-                  const y = 165 - (pct / 100) * 140;
-                  const isReserve = pct === 25;
-                  return (
-                    <g key={pct}>
-                      <line
-                        x1="46"
-                        y1={y}
-                        x2="690"
-                        y2={y}
-                        stroke={isReserve ? '#f43f5e' : 'currentColor'}
-                        strokeDasharray={isReserve ? '5 4' : pct === 0 ? undefined : '3 4'}
-                        className={isReserve ? '' : pct === 0 ? 'text-slate-400/70 dark:text-slate-600' : 'text-slate-300/60 dark:text-slate-700/70'}
-                      />
-                      <text
-                        x="38"
-                        y={y + 3.5}
-                        textAnchor="end"
-                        fontSize="10"
-                        fontWeight={isReserve ? '700' : '500'}
-                        fill={isReserve ? '#f43f5e' : 'currentColor'}
-                        className={isReserve ? '' : 'text-[#6b675e] dark:text-slate-400 tabular-nums'}
+            )}
+
+            {/* Bottom Row: Monthly Use Estimate (Left) + Annual Deliveries (Right) */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              {/* Monthly Use Estimate */}
+              <div className="flex flex-col justify-between rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm lg:col-span-6 dark:border-slate-800 dark:bg-slate-900/70">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2">
+                      <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">Monthly use estimate</h3>
+                      <span className="text-xs text-[#6b675e] dark:text-slate-400">gal / day</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={monthlyUse.availableYears.indexOf(monthlyUse.year) <= 0}
+                        onClick={() => {
+                          const idx = monthlyUse.availableYears.indexOf(monthlyUse.year);
+                          if (idx > 0) setSelectedMonthlyYear(monthlyUse.availableYears[idx - 1]);
+                        }}
+                        aria-label="Previous monthly estimate year"
+                        className="rounded-lg border border-[#dcd8ce] bg-[#efece4] px-2 py-1 text-xs font-semibold disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800"
                       >
-                        {pct}%
-                      </text>
-                    </g>
-                  );
-                })}
-                {chartReadings.length > 1 && (() => {
-                  const pts = chartReadings.map((item, i) => ({
-                    x: 56 + (i / Math.max(1, chartReadings.length - 1)) * 620,
-                    y: 165 - (Math.min(100, item.reading.percent) / 100) * 140,
-                  }));
-                  const lineCoords = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-                  const areaD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} ${pts
-                    .slice(1)
-                    .map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-                    .join(' ')} L ${pts[pts.length - 1].x.toFixed(1)} 165 L ${pts[0].x.toFixed(1)} 165 Z`;
-                  return (
-                    <>
-                      <path d={areaD} fill="url(#oilTankGrad)" />
-                      <polyline
-                        fill="none"
-                        stroke="#f97316"
-                        strokeWidth="3.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        filter="url(#oilLineGlow)"
-                        points={lineCoords}
-                      />
-                    </>
-                  );
-                })()}
-                {chartReadings.map((item, i) => {
-                  const x = 56 + (i / Math.max(1, chartReadings.length - 1)) * 620;
-                  const y = 165 - (Math.min(100, item.reading.percent) / 100) * 140;
-                  const step = Math.max(1, Math.ceil(chartReadings.length / 8));
-                  return (
-                    <g key={item.reading.id}>
-                      {item.isAnomaly && <circle cx={x} cy={y} r="9" fill="#f43f5e" fillOpacity="0.25" />}
-                      <circle
-                        cx={x}
-                        cy={y}
-                        r={item.isAnomaly ? 5.5 : 4}
-                        fill={item.isAnomaly ? '#f43f5e' : '#fb923c'}
-                        stroke="#0f172a"
-                        strokeWidth="1.3"
+                        ←
+                      </button>
+                      <select
+                        value={monthlyUse.year}
+                        onChange={(e) => setSelectedMonthlyYear(Number(e.target.value))}
+                        aria-label="Monthly use estimate year"
+                        className="rounded-lg border border-[#dcd8ce] bg-[#efece4] px-2.5 py-1 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
                       >
-                        <title>{`${item.reading.date}: ${item.reading.percent}% (${item.estimatedGallons} gal)${item.gallonsUsed !== null ? ` · Used ${item.gallonsUsed} gal` : ''}`}</title>
-                      </circle>
-                      {(i === 0 || i === chartReadings.length - 1 || i % step === 0) && (
-                        <text
-                          x={x}
-                          y="185"
-                          textAnchor={i === 0 ? 'start' : i === chartReadings.length - 1 ? 'end' : 'middle'}
-                          fontSize="10"
-                          fill="currentColor"
-                          className="text-[#6b675e] dark:text-slate-400 tabular-nums"
-                        >
-                          {item.reading.date.slice(5)}
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
-              </svg>
+                        {monthlyUse.availableYears.map((y) => (
+                          <option key={y} value={y}>{y}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={
+                          monthlyUse.availableYears.indexOf(monthlyUse.year) < 0 ||
+                          monthlyUse.availableYears.indexOf(monthlyUse.year) >= monthlyUse.availableYears.length - 1
+                        }
+                        onClick={() => {
+                          const idx = monthlyUse.availableYears.indexOf(monthlyUse.year);
+                          if (idx >= 0 && idx < monthlyUse.availableYears.length - 1) {
+                            setSelectedMonthlyYear(monthlyUse.availableYears[idx + 1]);
+                          }
+                        }}
+                        aria-label="Next monthly estimate year"
+                        className="rounded-lg border border-[#dcd8ce] bg-[#efece4] px-2 py-1 text-xs font-semibold disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        →
+                      </button>
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const maxMonthlyRate = Math.max(
+                      3.5,
+                      ...monthlyUse.months.map((m) => m.galPerDay || 0)
+                    );
+                    return (
+                      <div className="mt-4 grid grid-cols-12 gap-1.5">
+                        {monthlyUse.months.map((m) => {
+                          const hPct = m.galPerDay !== null ? Math.max(8, (m.galPerDay / maxMonthlyRate) * 100) : 0;
+                          return (
+                            <div key={m.monthIndex} className="flex flex-col items-center">
+                              <span className="mb-1 text-[10px] font-bold tabular-nums text-[#3a3834] dark:text-slate-200">
+                                {m.galPerDay !== null ? Number(m.galPerDay.toFixed(1)) : '—'}
+                              </span>
+                              <div className="flex h-32 w-full items-end overflow-hidden rounded-t-md bg-slate-200/70 dark:bg-slate-800/70">
+                                {m.galPerDay !== null && (
+                                  <div
+                                    style={{ height: `${hPct}%` }}
+                                    title={`${m.label} ${monthlyUse.year}: ${m.galPerDay.toFixed(1)} gal/day (${m.coveredDays} covered days)`}
+                                    className="w-full rounded-t-md bg-gradient-to-b from-cyan-500 to-teal-700"
+                                  />
+                                )}
+                              </div>
+                              <span className="mt-1.5 text-[10px] font-medium text-[#5c5953] dark:text-slate-400">
+                                {m.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <p className="mt-3 text-[11px] leading-relaxed text-[#6b675e] dark:text-slate-400">
+                  {monthlyUse.year} estimate from delivery-to-delivery intervals. A dash means fewer than 14 covered days for that month. Delivery amounts approximate use; actual consumption can vary.
+                </p>
+              </div>
+
+              {/* Annual Deliveries */}
+              <div className="flex flex-col justify-between rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm lg:col-span-6 dark:border-slate-800 dark:bg-slate-900/70">
+                <div>
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">Annual deliveries</h3>
+                    <span className="text-xs text-[#6b675e] dark:text-slate-400">
+                      completed years · scroll for earlier years
+                    </span>
+                  </div>
+
+                  {(() => {
+                    const maxAnnualGal = Math.max(100, ...annualDeliveries.completedYears.map((y) => y.gallons));
+                    return (
+                      <div className="mt-3 max-h-[220px] space-y-2 overflow-y-auto pr-1">
+                        {annualDeliveries.completedYears.map((row) => {
+                          const wPct = Math.max(6, (row.gallons / maxAnnualGal) * 100);
+                          return (
+                            <div key={row.year} className="grid grid-cols-[54px_1fr_115px] items-center gap-2 text-xs">
+                              <span className="font-bold tabular-nums text-[#2c2a27] dark:text-slate-200">
+                                {row.gallons} gal
+                              </span>
+                              <div className="h-3.5 overflow-hidden rounded-full bg-slate-200/60 dark:bg-slate-800">
+                                <div
+                                  style={{ width: `${wPct}%` }}
+                                  className="h-full rounded-full bg-gradient-to-r from-cyan-600 to-teal-500"
+                                />
+                              </div>
+                              <span className="text-right tabular-nums text-[#5c5953] dark:text-slate-300">
+                                {row.year} · {formatUSD(row.cost)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <p className="mt-3 text-[11px] leading-relaxed text-[#6b675e] dark:text-slate-400">
+                  Cost uses recorded invoice totals when available; otherwise gallons × entered unit price.
+                </p>
+              </div>
             </div>
           </div>
         )}
@@ -419,7 +776,7 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
                 <label className="touch-target inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900">
                   <Camera className="h-3.5 w-3.5" />
                   Select Gauge Photo
-                  <input type="file" accept="image/*" onChange={handlePhotoSelect} className="hidden" />
+                  <input ref={photoInputRef} type="file" accept="image/*" onChange={handlePhotoSelect} className="hidden" />
                 </label>
               </div>
 

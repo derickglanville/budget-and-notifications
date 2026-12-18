@@ -20,7 +20,15 @@ import {
   sortBillsByDueDate,
 } from '../src/utils/billMath.ts';
 import { escapeCSVCell, escapeHTML } from '../src/utils/money.ts';
-import { analyzeOilReadings, computeHDD, percentToGallons } from '../src/utils/oilMath.ts';
+import {
+  analyzeOilReadings,
+  computeAnnualDeliveries,
+  computeHDD,
+  computeLiveGaugeProjection,
+  computeMonthlyUseEstimates,
+  computeOilUseIntervals7Day,
+  percentToGallons,
+} from '../src/utils/oilMath.ts';
 import {
   summarizeCreditCardProgress,
   summarizeIrregularPlan,
@@ -292,6 +300,51 @@ test('Heating Oil formulas: 275-gal conversion, Dec 5 to Dec 12 ~30.3 gal drop a
   const dec12 = oilAnalysis.intervals[0];
   assert.equal(dec12.gallonsUsed, 30.25); // 64.63 - 34.38 = 30.25 (~30.3 gal)
   assert.equal(dec12.isAnomaly, true);
+});
+
+test('Heating Oil overview helpers compute 7-day rates, monthly estimates, annual totals, and daily live gauge decay', () => {
+  const state = {
+    capacity: 275,
+    deliveries: [
+      { id: 'd1', date: '2025-11-15', gallons: 150, price: 3.2, amount: 480, company: 'Economy' },
+      { id: 'd2', date: '2025-12-30', gallons: 135, price: 3.4, amount: 459, company: 'Economy' },
+      { id: 'd3', date: '2026-12-15', gallons: 150, price: 3.5, amount: 525, company: 'Economy' },
+    ],
+    readings: [
+      { id: 'r1', date: '2026-11-28', time: '09:00', percent: 26.8, note: '' },
+      { id: 'r2', date: '2026-12-05', time: '09:00', percent: 23.5, note: '' },
+      { id: 'r3', date: '2026-12-12', time: '09:00', percent: 12.5, note: '' },
+      { id: 'r4', date: '2026-12-15', time: '11:30', percent: 60.0, note: '' },
+    ],
+    weeklyEstimates: [],
+    maintenance: [],
+    heatingSystem: {},
+    investment: {},
+  };
+
+  const analysis = analyzeOilReadings(state);
+  const bars7d = computeOilUseIntervals7Day(analysis.intervals, 6);
+  assert.equal(bars7d.bars.length, 3);
+  assert.equal(bars7d.latestInterval?.label, '12-15');
+  assert.equal(bars7d.latestInterval?.elapsedDays, 3);
+
+  const monthly2025 = computeMonthlyUseEstimates(state.deliveries, 2025);
+  assert.equal(monthly2025.year, 2025);
+  const dec2025 = monthly2025.months.find((m) => m.label === 'Dec');
+  assert.equal(dec2025?.galPerDay, 2.8); // 29 days at 3.0 gal/day + Dec 30-31 at 0.43 gal/day => 2.8 gal/day
+
+  const annual = computeAnnualDeliveries(state.deliveries, 2026);
+  assert.equal(annual.completedYears.length, 1);
+  assert.equal(annual.completedYears[0].gallons, 285);
+  assert.equal(annual.completedYears[0].cost, 939);
+
+  const projDay0 = computeLiveGaugeProjection(state, analysis, '2026-12-15');
+  const projDay3 = computeLiveGaugeProjection(state, analysis, '2026-12-18');
+  assert.equal(projDay0.estimatedGallons, 165);
+  assert.equal(projDay0.estimatedPercent, 60);
+  assert.ok(projDay3.estimatedGallons < projDay0.estimatedGallons);
+  assert.equal(projDay3.daysSinceLastGauge, 3);
+  assert.ok(projDay3.reserve25DateISO && projDay3.reserve25DateISO > '2026-12-18');
 });
 
 test('Spending classification excludes debt & transfers from direct spending and escapes CSV/HTML', () => {

@@ -1,5 +1,5 @@
 import type { HomeHeatingOilState, OilDelivery, OilGaugeReading, OilWeatherDay } from '../types/index.ts';
-import { diffDaysISO } from './dates.ts';
+import { addDaysISO, diffDaysISO, getTodayNY } from './dates.ts';
 import { round2, toNum } from './money.ts';
 
 export const DEFAULT_TANK_CAPACITY = 275;
@@ -169,5 +169,248 @@ export function analyzeOilReadings(state: HomeHeatingOilState): {
     isProjectedFromDelivery,
     ytdDeliveredGallons,
     ytdDeliveredCost,
+  };
+}
+
+export interface OilUse7DayBar {
+  id: string;
+  date: string;
+  label: string;
+  gallonsUsed: number;
+  elapsedDays: number;
+  gallonsPer7Days: number;
+  isLatest: boolean;
+}
+
+/**
+ * Normalizes multi-day gauge intervals to gallons per 7 days for the "Oil use over time" bar chart.
+ */
+export function computeOilUseIntervals7Day(
+  intervalsDesc: ReadingIntervalSummary[],
+  maxBars = 6
+): {
+  bars: OilUse7DayBar[];
+  priorThreeWeekAvg: number | null;
+  latestInterval: OilUse7DayBar | null;
+} {
+  const asc = [...intervalsDesc]
+    .reverse()
+    .filter((it) => it.elapsedDays !== null && it.elapsedDays > 0 && it.gallonsUsed !== null && it.gallonsUsed >= 0);
+
+  const sliced = asc.slice(-maxBars);
+  const bars: OilUse7DayBar[] = sliced.map((it, idx) => ({
+    id: it.reading.id,
+    date: it.reading.date,
+    label: it.reading.date.slice(5),
+    gallonsUsed: round2(it.gallonsUsed || 0),
+    elapsedDays: it.elapsedDays || 0,
+    gallonsPer7Days: Math.round(((it.gallonsUsed || 0) / Math.max(1, it.elapsedDays || 1)) * 7 * 10) / 10,
+    isLatest: idx === sliced.length - 1,
+  }));
+
+  const priorBars = bars.slice(Math.max(0, bars.length - 4), Math.max(0, bars.length - 1));
+  const priorThreeWeekAvg =
+    priorBars.length > 0
+      ? Math.round((priorBars.reduce((s, b) => s + b.gallonsPer7Days, 0) / priorBars.length) * 10) / 10
+      : null;
+
+  return {
+    bars,
+    priorThreeWeekAvg,
+    latestInterval: bars.length > 0 ? bars[bars.length - 1] : null,
+  };
+}
+
+export interface MonthlyUseEstimatePoint {
+  monthIndex: number; // 1..12
+  label: string;
+  galPerDay: number | null;
+  coveredDays: number;
+}
+
+function buildDeliveryCoverageBuckets(deliveries: OilDelivery[]): Map<string, { days: number; gallons: number }> {
+  const sorted = [...(deliveries || [])]
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.date))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const buckets = new Map<string, { days: number; gallons: number }>();
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    const span = diffDaysISO(prev.date, curr.date);
+    const gal = toNum(curr.gallons);
+    if (!Number.isFinite(span) || span <= 0 || gal <= 0) continue;
+    const rate = gal / span;
+    for (let offset = 0; offset < span; offset++) {
+      const dayISO = addDaysISO(prev.date, offset);
+      const ym = dayISO.slice(0, 7);
+      const cur = buckets.get(ym) || { days: 0, gallons: 0 };
+      cur.days += 1;
+      cur.gallons += rate;
+      buckets.set(ym, cur);
+    }
+  }
+  return buckets;
+}
+
+/**
+ * Estimates gal/day per month from delivery-to-delivery intervals (>= 14 covered days required).
+ */
+export function computeMonthlyUseEstimates(
+  deliveries: OilDelivery[],
+  targetYear?: number
+): {
+  year: number;
+  availableYears: number[];
+  months: MonthlyUseEstimatePoint[];
+} {
+  const buckets = buildDeliveryCoverageBuckets(deliveries);
+  const yearSet = new Set<number>();
+  for (const [ym, b] of buckets.entries()) {
+    if (b.days >= 14) yearSet.add(Number(ym.slice(0, 4)));
+  }
+  if (yearSet.size === 0) {
+    for (const d of deliveries) {
+      if (/^\d{4}/.test(d.date)) yearSet.add(Number(d.date.slice(0, 4)));
+    }
+  }
+  const availableYears = Array.from(yearSet).sort((a, b) => a - b);
+  const currentYearThreshold = Number(getTodayNY().slice(0, 4));
+  const latestCompleted = [...availableYears].reverse().find((y) => y < currentYearThreshold);
+  const year = targetYear && availableYears.includes(targetYear)
+    ? targetYear
+    : latestCompleted ?? availableYears[availableYears.length - 1] ?? Number(getTodayNY().slice(0, 4));
+
+  const labels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const months: MonthlyUseEstimatePoint[] = labels.map((label, idx) => {
+    const ym = `${year}-${String(idx + 1).padStart(2, '0')}`;
+    const b = buckets.get(ym);
+    const coveredDays = b?.days ?? 0;
+    const galPerDay = coveredDays >= 14 && b ? Math.round((b.gallons / coveredDays) * 10) / 10 : null;
+    return {
+      monthIndex: idx + 1,
+      label,
+      galPerDay,
+      coveredDays,
+    };
+  });
+
+  return { year, availableYears, months };
+}
+
+export interface AnnualDeliverySummary {
+  year: number;
+  gallons: number;
+  cost: number;
+  count: number;
+}
+
+export function computeAnnualDeliveries(
+  deliveries: OilDelivery[],
+  currentYear: number
+): {
+  completedYears: AnnualDeliverySummary[];
+  currentYearSummary: AnnualDeliverySummary;
+} {
+  const byYear = new Map<number, AnnualDeliverySummary>();
+  for (const d of deliveries || []) {
+    if (!/^\d{4}/.test(d.date)) continue;
+    const y = Number(d.date.slice(0, 4));
+    const cur = byYear.get(y) || { year: y, gallons: 0, cost: 0, count: 0 };
+    const g = toNum(d.gallons);
+    const c = d.amount !== null && d.amount !== undefined ? toNum(d.amount) : g * toNum(d.price);
+    cur.gallons = round2(cur.gallons + g);
+    cur.cost = round2(cur.cost + c);
+    cur.count += 1;
+    byYear.set(y, cur);
+  }
+
+  const completedYears = Array.from(byYear.values())
+    .filter((r) => r.year < currentYear && r.year >= 2016)
+    .sort((a, b) => a.year - b.year);
+  if (completedYears.length === 0) {
+    completedYears.push(...Array.from(byYear.values()).filter((r) => r.year < currentYear).sort((a, b) => a.year - b.year));
+  }
+
+  const currentYearSummary = byYear.get(currentYear) || { year: currentYear, gallons: 0, cost: 0, count: 0 };
+  return { completedYears, currentYearSummary };
+}
+
+export interface LiveGaugeProjection {
+  estimatedGallons: number;
+  estimatedPercent: number;
+  dailyBurnRate: number;
+  daysSinceLastGauge: number | null;
+  daysUntilReserve25: number | null;
+  reserve25DateISO: string | null;
+  anchorDateISO: string | null;
+}
+
+/**
+ * Updates tank gauge estimate day-by-day after the latest physical reading/delivery using
+ * historical monthly/interval usage rates.
+ */
+export function computeLiveGaugeProjection(
+  state: HomeHeatingOilState,
+  analysis: ReturnType<typeof analyzeOilReadings>,
+  asOfDateISO: string = getTodayNY()
+): LiveGaugeProjection {
+  const capacity = analysis.capacity || DEFAULT_TANK_CAPACITY;
+  const monthSuffix = `-${asOfDateISO.slice(5, 7)}`;
+  const buckets = buildDeliveryCoverageBuckets(state.deliveries || []);
+
+  // Weighted historical daily burn rate for this calendar month (or prior 3-week rate fallback)
+  let monthDays = 0;
+  let monthGal = 0;
+  let allDays = 0;
+  let allGal = 0;
+  for (const [ym, b] of buckets.entries()) {
+    if (b.days < 14) continue;
+    allDays += b.days;
+    allGal += b.gallons;
+    if (ym.endsWith(monthSuffix) && ym.slice(0, 4) < asOfDateISO.slice(0, 4)) {
+      monthDays += b.days;
+      monthGal += b.gallons;
+    }
+  }
+
+  const { priorThreeWeekAvg } = computeOilUseIntervals7Day(analysis.intervals, 6);
+  const historicalMonthRate = monthDays >= 14 ? monthGal / monthDays : null;
+  const readingRate = priorThreeWeekAvg ? priorThreeWeekAvg / 7 : null;
+  const overallRate = allDays > 0 ? allGal / allDays : 2.2;
+
+  // Blend historical seasonal average & recent gauge trend when both exist
+  let dailyBurnRate = historicalMonthRate ?? readingRate ?? overallRate;
+  if (historicalMonthRate !== null && readingRate !== null) {
+    dailyBurnRate = historicalMonthRate * 0.5 + readingRate * 0.5;
+  }
+  dailyBurnRate = round2(Math.max(0.25, Math.min(8, dailyBurnRate)));
+
+  const laterDeliveryDate =
+    analysis.latestReading && analysis.latestDelivery && analysis.latestDelivery.date > analysis.latestReading.date
+      ? analysis.latestDelivery.date
+      : null;
+  const anchorDateISO = laterDeliveryDate || analysis.latestReading?.date || analysis.latestDelivery?.date || null;
+  const anchorGallons = analysis.currentEstimatedGallons;
+
+  const daysSinceAnchor = anchorDateISO ? Math.max(0, diffDaysISO(anchorDateISO, asOfDateISO)) : 0;
+  const daysSinceLastGauge = analysis.latestReading ? Math.max(0, diffDaysISO(analysis.latestReading.date, asOfDateISO)) : null;
+
+  const estimatedGallons = round2(Math.max(0, anchorGallons - daysSinceAnchor * dailyBurnRate));
+  const estimatedPercent = gallonsToPercent(estimatedGallons, capacity);
+
+  const reserve25Gal = capacity * 0.25;
+  const daysUntilReserve25 =
+    dailyBurnRate > 0 ? Math.max(0, Math.round((estimatedGallons - reserve25Gal) / dailyBurnRate)) : null;
+  const reserve25DateISO = daysUntilReserve25 !== null ? addDaysISO(asOfDateISO, daysUntilReserve25) : null;
+
+  return {
+    estimatedGallons,
+    estimatedPercent,
+    dailyBurnRate,
+    daysSinceLastGauge,
+    daysUntilReserve25,
+    reserve25DateISO,
+    anchorDateISO,
   };
 }
