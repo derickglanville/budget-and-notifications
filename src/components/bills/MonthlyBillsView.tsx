@@ -556,17 +556,17 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             <th title="Sorted chronologically by Due Date ascending">Due ▴</th>
             <th className="text-right">Due $</th>
             <th className="text-right" title="Editable issuer statement minimum payment ($)">True Min $</th>
-            <th className="text-right">Paid $</th>
-            <th>Status</th>
-            <th>Paid Dt</th>
-            <th>Trans #</th>
-            <th>Notes</th>
             <th className="text-right">Prev Bal</th>
             <th className="text-right">Cur Bal</th>
             <th className="text-right">Diff</th>
             <th className="text-right">APR</th>
             <th className="text-right">Int.</th>
             <th className="text-right">Prin Paid</th>
+            <th className="text-right">Paid $</th>
+            <th>Status</th>
+            <th>Paid Dt</th>
+            <th>Trans #</th>
+            <th>Notes</th>
             <th className="text-right">Limit</th>
             <th className="text-right">Util%</th>
             {showAllCols && (
@@ -655,6 +655,39 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     onChange={(val) => updateBillField(bill.id, { trueMinimum: val })}
                     className="w-[74px] rounded border border-[#dcd8ce] bg-[#f6f4ef] px-1 py-0 text-right dark:border-slate-700 dark:bg-slate-800"
                   />
+                </td>
+                <td className="text-right">
+                  <CurrencyCellInput
+                    ariaLabel={`${bill.name} Previous Balance`}
+                    value={bill.previousBalance ?? 0}
+                    onChange={(val) => updateBillField(bill.id, { previousBalance: val })}
+                    className="w-[78px] rounded border border-transparent bg-transparent px-1 py-0 text-right hover:border-[#dcd8ce] focus:border-[#1f7a4c] focus:bg-[#faf8f4] dark:focus:bg-slate-800"
+                  />
+                </td>
+                <td className="text-right">
+                  <CurrencyCellInput
+                    ariaLabel={`${bill.name} Current Balance`}
+                    value={bill.currentBalance ?? 0}
+                    onChange={(val) => updateBillField(bill.id, { currentBalance: val })}
+                    className="w-[78px] rounded border border-transparent bg-transparent px-1 py-0 text-right font-semibold hover:border-[#dcd8ce] focus:border-[#1f7a4c] focus:bg-[#faf8f4] dark:focus:bg-slate-800"
+                  />
+                </td>
+                <td className={`text-right font-medium ${m.diff < 0 ? 'text-emerald-600' : m.diff > 0 ? 'text-rose-600' : 'text-[#8c877c]'}`}>
+                  {m.diff !== 0 ? formatUSD(m.diff) : '—'}
+                </td>
+                <td className="text-right">{m.apr ? `${m.apr}%` : '—'}</td>
+                <td className="text-right text-amber-700 dark:text-amber-300" title={m.interestIsEstimate ? 'Estimated' : 'Actual'}>
+                  {m.effectiveInterest > 0 ? `${formatUSD(m.effectiveInterest)}${m.interestIsEstimate ? '*' : ''}` : '—'}
+                </td>
+                <td
+                  className="text-right text-emerald-700 dark:text-emerald-300"
+                  title={
+                    toNum(bill.paidAmount) > 0
+                      ? `Applied to principal after ${formatUSD(m.interestAllocatedFromPayment)} interest`
+                      : 'No payment entered'
+                  }
+                >
+                  {toNum(bill.paidAmount) > 0 ? formatUSD(m.effectivePrincipal) : '—'}
                 </td>
                 <td className="text-right">
                   <CurrencyCellInput
@@ -748,39 +781,6 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     )}
                   </div>
                 </td>
-                <td className="text-right">
-                  <CurrencyCellInput
-                    ariaLabel={`${bill.name} Previous Balance`}
-                    value={bill.previousBalance ?? 0}
-                    onChange={(val) => updateBillField(bill.id, { previousBalance: val })}
-                    className="w-[78px] rounded border border-transparent bg-transparent px-1 py-0 text-right hover:border-[#dcd8ce] focus:border-[#1f7a4c] focus:bg-[#faf8f4] dark:focus:bg-slate-800"
-                  />
-                </td>
-                <td className="text-right">
-                  <CurrencyCellInput
-                    ariaLabel={`${bill.name} Current Balance`}
-                    value={bill.currentBalance ?? 0}
-                    onChange={(val) => updateBillField(bill.id, { currentBalance: val })}
-                    className="w-[78px] rounded border border-transparent bg-transparent px-1 py-0 text-right font-semibold hover:border-[#dcd8ce] focus:border-[#1f7a4c] focus:bg-[#faf8f4] dark:focus:bg-slate-800"
-                  />
-                </td>
-                <td className={`text-right font-medium ${m.diff < 0 ? 'text-emerald-600' : m.diff > 0 ? 'text-rose-600' : 'text-[#8c877c]'}`}>
-                  {m.diff !== 0 ? formatUSD(m.diff) : '—'}
-                </td>
-                <td className="text-right">{m.apr ? `${m.apr}%` : '—'}</td>
-                <td className="text-right text-amber-700 dark:text-amber-300" title={m.interestIsEstimate ? 'Estimated' : 'Actual'}>
-                  {m.effectiveInterest > 0 ? `${formatUSD(m.effectiveInterest)}${m.interestIsEstimate ? '*' : ''}` : '—'}
-                </td>
-                <td
-                  className="text-right text-emerald-700 dark:text-emerald-300"
-                  title={
-                    toNum(bill.paidAmount) > 0
-                      ? `Applied to principal after ${formatUSD(m.interestAllocatedFromPayment)} interest`
-                      : 'No payment entered'
-                  }
-                >
-                  {toNum(bill.paidAmount) > 0 ? formatUSD(m.effectivePrincipal) : '—'}
-                </td>
                 <td className="text-right">{toNum(bill.creditLimit) > 0 ? formatUSD(bill.creditLimit) : '—'}</td>
                 <td className="text-right">{toNum(bill.creditLimit) > 0 ? formatPercent(m.utilization) : '—'}</td>
                 {showAllCols && (
@@ -851,14 +851,14 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             <td />
             <td className="text-right">{formatUSD(gridTotals.dueAmt)}</td>
             <td className="text-right">{gridTotals.hasAnyTrueMin ? formatUSD(gridTotals.trueMin) : '—'}</td>
-            <td className="text-right">{formatUSD(gridTotals.paidAmt)}</td>
-            <td colSpan={4} />
             <td className="text-right">{formatUSD(gridTotals.prevBal)}</td>
             <td className="text-right">{formatUSD(gridTotals.curBal)}</td>
             <td className="text-right">{formatUSD(round2(gridTotals.curBal - gridTotals.prevBal))}</td>
             <td />
             <td className="text-right">{formatUSD(gridTotals.estInterest)}</td>
             <td className="text-right text-emerald-700 dark:text-emerald-300">{formatUSD(gridTotals.estPrincipal)}</td>
+            <td className="text-right">{formatUSD(gridTotals.paidAmt)}</td>
+            <td colSpan={4} />
             <td className="text-right">{formatUSD(gridTotals.limit)}</td>
             <td />
             {showAllCols && (
