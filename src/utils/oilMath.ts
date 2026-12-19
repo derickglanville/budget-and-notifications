@@ -510,3 +510,74 @@ export function analyzeGaugeZoneProgression(intervalsDesc: ReadingIntervalSummar
     recoveredToNormal,
   };
 }
+
+export const UNIVERSAL_GAUGE_FRACTIONS = [
+  { label: 'E', percent: 0 },
+  { label: '1/8', percent: 12.5 },
+  { label: '1/4', percent: 25 },
+  { label: '3/8', percent: 37.5 },
+  { label: '1/2', percent: 50 },
+  { label: '5/8', percent: 62.5 },
+  { label: '3/4', percent: 75 },
+  { label: '7/8', percent: 87.5 },
+  { label: 'F', percent: 100 },
+] as const;
+
+export interface DialReadingExplanation {
+  percent: number;
+  gallons: number;
+  rangeMin: number;
+  rangeMax: number;
+  lowerMark: { label: string; percent: number; gallons: number };
+  upperMark: { label: string; percent: number; gallons: number };
+  alignmentPhrase: string;
+  summaryText: string;
+}
+
+/**
+ * Interprets a dial reading on the Universal Oil Tank Gage where the red housing notch
+ * is the fixed pointer and the numbered fraction scale rotates behind it.
+ */
+export function describeDialReading(
+  percent: number,
+  capacity: number = DEFAULT_TANK_CAPACITY
+): DialReadingExplanation {
+  const pct = round2(Math.max(0, Math.min(100, toNum(percent))));
+  const gal = percentToGallons(pct, capacity);
+  const rangeMin = Math.max(0, Math.round(gal - 5));
+  const rangeMax = Math.min(capacity, Math.round(gal + 5));
+
+  let lowerIdx = 0;
+  for (let i = 0; i < UNIVERSAL_GAUGE_FRACTIONS.length - 1; i++) {
+    if (pct >= UNIVERSAL_GAUGE_FRACTIONS[i].percent) lowerIdx = i;
+  }
+  const upperIdx = Math.min(UNIVERSAL_GAUGE_FRACTIONS.length - 1, lowerIdx + 1);
+  const lowerF = UNIVERSAL_GAUGE_FRACTIONS[lowerIdx];
+  const upperF = UNIVERSAL_GAUGE_FRACTIONS[upperIdx];
+  const lowerMark = { label: lowerF.label, percent: lowerF.percent, gallons: percentToGallons(lowerF.percent, capacity) };
+  const upperMark = { label: upperF.label, percent: upperF.percent, gallons: percentToGallons(upperF.percent, capacity) };
+
+  let alignmentPhrase: string;
+  const distLow = Math.abs(pct - lowerMark.percent);
+  const distHigh = Math.abs(upperMark.percent - pct);
+  if (distLow <= 0.8) {
+    alignmentPhrase = `right on the ${lowerMark.label} mark (${lowerMark.percent}%, ${lowerMark.gallons} gal)`;
+  } else if (distHigh <= 0.8) {
+    alignmentPhrase = `right on the ${upperMark.label} mark (${upperMark.percent}%, ${upperMark.gallons} gal)`;
+  } else {
+    const closer = distHigh < distLow ? `closer to ${upperMark.label}` : distLow < distHigh ? `closer to ${lowerMark.label}` : 'midway between both marks';
+    alignmentPhrase = `between the ${lowerMark.label} mark (${lowerMark.percent}%, ${lowerMark.gallons} gal) and the ${upperMark.label} mark (${upperMark.percent}%, ${upperMark.gallons} gal), ${closer}`;
+  }
+
+  const summaryText = `Fixed red housing pointer sits ${alignmentPhrase} — about ${pct}% full, roughly ${Math.round(gal)} gal (range ${rangeMin} to ${rangeMax} gal).`;
+  return {
+    percent: pct,
+    gallons: gal,
+    rangeMin,
+    rangeMax,
+    lowerMark,
+    upperMark,
+    alignmentPhrase,
+    summaryText,
+  };
+}

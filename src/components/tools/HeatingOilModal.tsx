@@ -25,7 +25,9 @@ import {
   computeMonthlyUseEstimates,
   computeOilUseIntervals7Day,
   DEFAULT_TANK_CAPACITY,
+  describeDialReading,
   percentToGallons,
+  UNIVERSAL_GAUGE_FRACTIONS,
 } from '../../utils/oilMath.ts';
 import { Modal } from '../layout/Modal.tsx';
 
@@ -195,22 +197,28 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
     if (!file) return;
     const url = URL.createObjectURL(file);
     setPhotoPreviewUrl(url);
+    const suggestedPct = round2(liveProjection.estimatedPercent || newReading.percent || 50);
+    const dialSummary = describeDialReading(suggestedPct, analysis.capacity);
+    const fileDate = file.lastModified ? new Date(file.lastModified).toISOString().slice(0, 10) : todayISO;
     setNewReading((prev) => ({
       ...prev,
+      date: fileDate,
+      percent: suggestedPct,
       sourcePhoto: file.name,
-      note: prev.note || `Gauge photo ${file.name}: verify narrow red tip position before saving.`,
+      note: prev.note || `Gauge photo ${file.name}: ${dialSummary.summaryText}`,
     }));
   };
 
   const handleAddReading = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newReading.percent < 0 || newReading.percent > 100) return;
+    const pct = round2(Number(newReading.percent));
     const item: OilGaugeReading = {
       id: `oil-reading-${crypto.randomUUID()}`,
       date: newReading.date,
       time: newReading.time,
-      percent: Number(newReading.percent),
-      note: newReading.note,
+      percent: pct,
+      note: newReading.note.trim() || describeDialReading(pct, analysis.capacity).summaryText,
       sourcePhoto: newReading.sourcePhoto || undefined,
       verified: true,
     };
@@ -222,7 +230,13 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
       },
     }));
     setPhotoPreviewUrl(null);
-    setNewReading({ date: new Date().toISOString().slice(0, 10), time: '09:00', percent: 25, note: '', sourcePhoto: '' });
+    setNewReading({
+      date: getTodayNY(),
+      time: '09:00',
+      percent: pct,
+      note: '',
+      sourcePhoto: '',
+    });
     pushToast({ tone: 'success', title: 'Saved gauge reading', detail: `${item.percent}% (${percentToGallons(item.percent, oilState.capacity)} gal)` });
   };
 
@@ -964,6 +978,92 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
                   </div>
                 </div>
               )}
+
+              {/* Fixed-Housing Pointer & Dial Alignment Guide */}
+              {(() => {
+                const dialInfo = describeDialReading(newReading.percent, analysis.capacity);
+                return (
+                  <div className="space-y-2.5 rounded-xl border border-[#dcd8ce] bg-[#faf8f4] p-3 text-xs dark:border-slate-700 dark:bg-slate-900/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-[#1a1917] dark:text-slate-100">
+                          Fixed Housing Pointer Alignment Guide
+                        </span>
+                        <p className="text-[11px] text-[#5c5953] dark:text-slate-400">
+                          The red notch on the housing is fixed and the numbered dial turns behind it. Click the mark or adjust slider to match what aligns with the pointer:
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const est = round2(liveProjection.estimatedPercent);
+                          setNewReading((prev) => ({
+                            ...prev,
+                            percent: est,
+                            note: describeDialReading(est, analysis.capacity).summaryText,
+                          }));
+                        }}
+                        className="rounded-lg border border-emerald-400/70 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+                      >
+                        Use Today&apos;s Est. ({liveProjection.estimatedPercent.toFixed(1)}%)
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {UNIVERSAL_GAUGE_FRACTIONS.map((f) => {
+                        const isActive = Math.abs(newReading.percent - f.percent) <= 1.0;
+                        return (
+                          <button
+                            key={f.label}
+                            type="button"
+                            onClick={() =>
+                              setNewReading((prev) => ({
+                                ...prev,
+                                percent: f.percent,
+                                note: describeDialReading(f.percent, analysis.capacity).summaryText,
+                              }))
+                            }
+                            className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                              isActive
+                                ? 'bg-[#0f4c75] text-white dark:bg-[#1f7a4c]'
+                                : 'border border-[#dcd8ce] bg-[#efece4] text-[#3a3834] hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            {f.label} ({f.percent}%)
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        aria-label="Fine-tune dial alignment percentage"
+                        value={newReading.percent}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setNewReading((prev) => ({
+                            ...prev,
+                            percent: v,
+                            note: describeDialReading(v, analysis.capacity).summaryText,
+                          }));
+                        }}
+                        className="min-w-[180px] flex-1 accent-[#1f7a4c]"
+                      />
+                      <span className="font-bold tabular-nums text-[#1a1917] dark:text-white">
+                        {dialInfo.percent}% ≈ {Math.round(dialInfo.gallons)} gal (range {dialInfo.rangeMin}–{dialInfo.rangeMax})
+                      </span>
+                    </div>
+
+                    <div className="rounded-lg bg-[#efece4] px-2.5 py-1.5 text-[11px] text-[#3a3834] dark:bg-slate-800/80 dark:text-slate-200">
+                      {dialInfo.summaryText}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                 <input

@@ -28,6 +28,7 @@ import {
   computeLiveGaugeProjection,
   computeMonthlyUseEstimates,
   computeOilUseIntervals7Day,
+  describeDialReading,
   percentToGallons,
 } from '../src/utils/oilMath.ts';
 import {
@@ -366,6 +367,12 @@ test('Heating Oil overview helpers compute 7-day rates, monthly estimates, annua
   assert.equal(zoneProg.elapsedDays, 4);
   assert.equal(zoneProg.lowerQuarterAnomaly?.date, '2026-12-12');
   assert.equal(zoneProg.recoveredToNormal, true);
+
+  const dial60 = describeDialReading(60, 275);
+  assert.equal(dial60.gallons, 165);
+  assert.equal(dial60.rangeMin, 160);
+  assert.equal(dial60.rangeMax, 170);
+  assert.match(dial60.summaryText, /between the 1\/2 mark.*5\/8 mark.*closer to 5\/8/);
 });
 
 test('Spending classification excludes debt & transfers from direct spending and escapes CSV/HTML', () => {
