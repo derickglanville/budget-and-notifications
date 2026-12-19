@@ -90,7 +90,10 @@ export function analyzeOilReadings(state: HomeHeatingOilState): {
         anomalyReason = `Negative interval usage (${gallonsUsed} gal) — check unrecorded delivery or float gauge calibration.`;
       } else if (gallonsPerDay !== null && gallonsPerDay >= 3.8 && elapsedDays >= 3) {
         isAnomaly = true;
-        anomalyReason = `Sharp drop of ${gallonsUsed.toFixed(1)} gal (${gallonsPerDay.toFixed(2)} gal/day over ${elapsedDays} days). Possible causes: float gauge variance, calibration, delivery timing, burner operation, or line check needed — verify physical gauge.`;
+        const inLowerQuarter = curr.percent <= 25 && prev.percent <= 26;
+        anomalyReason = inLowerQuarter
+          ? `1/4 → 1/8 float-zone anomaly: sharp drop of ${gallonsUsed.toFixed(1)} gal (${gallonsPerDay.toFixed(2)} gal/day over ${elapsedDays} days) while entering bottom quarter. Likely float-arm drag or horizontal-tank geometry compression between 1/4 and 1/8 rather than a leak — verify if upper-zone rate normalizes after refill.`
+          : `Sharp drop of ${gallonsUsed.toFixed(1)} gal (${gallonsPerDay.toFixed(2)} gal/day over ${elapsedDays} days). Possible causes: float gauge variance, calibration, delivery timing, burner operation, or line check needed — verify physical gauge.`;
       }
 
       // Gather daily weather tiles if present
@@ -412,5 +415,98 @@ export function computeLiveGaugeProjection(
     daysUntilReserve25,
     reserve25DateISO,
     anchorDateISO,
+  };
+}
+
+export interface ZoneProgressionAnalysis {
+  latestDate: string | null;
+  previousDate: string | null;
+  latestPercent: number | null;
+  previousPercent: number | null;
+  gallonsChanged: number | null;
+  elapsedDays: number | null;
+  latestGalPerDay: number | null;
+  latestGalPer7Days: number | null;
+  upperZoneAvgGalPerDay: number | null;
+  lowerQuarterAnomaly: {
+    date: string;
+    fromPercent: number;
+    toPercent: number;
+    gallonsUsed: number;
+    galPerDay: number;
+    elapsedDays: number;
+  } | null;
+  recoveredToNormal: boolean;
+}
+
+/**
+ * Compares the latest reading interval against earlier progression and isolates
+ * anomalies occurring specifically in the 1/4 -> 1/8 (25% -> 12.5%) tank zone.
+ */
+export function analyzeGaugeZoneProgression(intervalsDesc: ReadingIntervalSummary[]): ZoneProgressionAnalysis {
+  const multiDay = intervalsDesc.filter(
+    (it) => it.previousReading && it.elapsedDays !== null && it.elapsedDays > 0 && it.gallonsUsed !== null
+  );
+  const latest = multiDay[0] || null;
+
+  const lowerAnomalyItem = multiDay.find(
+    (it) =>
+      it.isAnomaly &&
+      it.reading.percent <= 25 &&
+      (it.previousReading?.percent ?? 100) <= 27 &&
+      (it.gallonsPerDay ?? 0) >= 3.5
+  );
+
+  // Upper-zone normal baseline: intervals above 25% without a recent low-zone delivery artifact
+  const upperNormal = multiDay.filter(
+    (it) =>
+      it.reading.percent > 25 &&
+      !it.isAnomaly &&
+      (it.gallonsPerDay ?? 0) >= 0.3 &&
+      (it.gallonsPerDay ?? 0) <= 3.5 &&
+      it.deliveredGallonsBetween === 0
+  );
+  const upperZoneAvgGalPerDay =
+    upperNormal.length > 0
+      ? round2(
+          upperNormal.reduce((s, it) => s + (it.gallonsUsed || 0), 0) /
+            Math.max(1, upperNormal.reduce((s, it) => s + (it.elapsedDays || 0), 0))
+        )
+      : null;
+
+  const latestGalPerDay = latest?.gallonsPerDay ?? null;
+  const recoveredToNormal = Boolean(
+    latest &&
+      latest.reading.percent > 25 &&
+      latest.deliveredGallonsBetween === 0 &&
+      latestGalPerDay !== null &&
+      latestGalPerDay < 3.0 &&
+      lowerAnomalyItem
+  );
+
+  return {
+    latestDate: latest?.reading.date ?? null,
+    previousDate: latest?.previousReading?.date ?? null,
+    latestPercent: latest ? round2(latest.reading.percent) : null,
+    previousPercent: latest?.previousReading ? round2(latest.previousReading.percent) : null,
+    gallonsChanged: latest?.gallonsUsed ?? null,
+    elapsedDays: latest?.elapsedDays ?? null,
+    latestGalPerDay,
+    latestGalPer7Days:
+      latest && latest.elapsedDays && latest.gallonsUsed !== null
+        ? Math.round((latest.gallonsUsed / latest.elapsedDays) * 7 * 10) / 10
+        : null,
+    upperZoneAvgGalPerDay,
+    lowerQuarterAnomaly: lowerAnomalyItem
+      ? {
+          date: lowerAnomalyItem.reading.date,
+          fromPercent: round2(lowerAnomalyItem.previousReading?.percent ?? 0),
+          toPercent: round2(lowerAnomalyItem.reading.percent),
+          gallonsUsed: round2(lowerAnomalyItem.gallonsUsed ?? 0),
+          galPerDay: round2(lowerAnomalyItem.gallonsPerDay ?? 0),
+          elapsedDays: lowerAnomalyItem.elapsedDays ?? 0,
+        }
+      : null,
+    recoveredToNormal,
   };
 }

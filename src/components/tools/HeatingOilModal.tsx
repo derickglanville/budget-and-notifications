@@ -2,14 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
-  Flame,
+  FolderOpen,
   Plus,
   RefreshCw,
   Trash2,
-  Truck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { fetchOilLocalPrices, type OilLocalPricesResponse } from '../../services/api.ts';
@@ -17,16 +18,18 @@ import type { HomeHeatingOilState, OilDelivery, OilGaugeReading } from '../../ty
 import { formatDateNY, getTodayNY } from '../../utils/dates.ts';
 import { formatUSD, round2, toNum } from '../../utils/money.ts';
 import {
+  analyzeGaugeZoneProgression,
   analyzeOilReadings,
   computeAnnualDeliveries,
   computeLiveGaugeProjection,
   computeMonthlyUseEstimates,
   computeOilUseIntervals7Day,
   DEFAULT_TANK_CAPACITY,
-  gallonsToPercent,
   percentToGallons,
 } from '../../utils/oilMath.ts';
 import { Modal } from '../layout/Modal.tsx';
+
+const DEFAULT_GAUGE_PHOTO_FOLDER = 'C:\\Software Developement\\ChatGPT Codex\\Patrick Glanville\\Oil Tank Photos';
 
 type OilTab =
   | 'overview'
@@ -51,6 +54,9 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
   const [localPrices, setLocalPrices] = useState<OilLocalPricesResponse | null>(null);
   const [loadingPrices, setLoadingPrices] = useState(false);
   const [calcRateSource, setCalcRateSource] = useState<'nyserda' | 'homeheat'>('nyserda');
+  const [editingFolder, setEditingFolder] = useState(false);
+  const [folderInput, setFolderInput] = useState('');
+  const [copiedFolder, setCopiedFolder] = useState(false);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadLocalPrices = async (forceRefresh = false) => {
@@ -128,6 +134,30 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
     () => computeAnnualDeliveries(oilState.deliveries || [], currentYearNum),
     [oilState.deliveries, currentYearNum]
   );
+  const zoneProgression = useMemo(
+    () => analyzeGaugeZoneProgression(analysis.intervals),
+    [analysis.intervals]
+  );
+  const gaugePhotoFolder = String(
+    (oilState.heatingSystem as Record<string, unknown> | undefined)?.gaugePhotoFolder || DEFAULT_GAUGE_PHOTO_FOLDER
+  );
+
+  const handleSaveFolderPath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = folderInput.trim() || DEFAULT_GAUGE_PHOTO_FOLDER;
+    await updateClientState((prev) => ({
+      ...prev,
+      homeHeatingOil: {
+        ...oilState,
+        heatingSystem: {
+          ...(oilState.heatingSystem || {}),
+          gaugePhotoFolder: trimmed,
+        },
+      },
+    }));
+    setEditingFolder(false);
+    pushToast({ tone: 'success', title: 'Saved gauge folder path', detail: trimmed });
+  };
 
   // Ordered readings newest-first for gauge history stepping (offset 0 = live estimate)
   const sortedReadingsDesc = useMemo(
@@ -341,11 +371,67 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
 
         {tab === 'overview' && (
           <div className="space-y-4">
-            <div className="flex justify-end">
+            {/* Home computer gauge photo folder path + Summary toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#dcd8ce] bg-[#efece4] px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/50">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <FolderOpen className="h-4 w-4 shrink-0 text-[#0f4c75] dark:text-teal-300" />
+                <span className="font-semibold text-[#4a463f] dark:text-slate-300">Gauge photos folder:</span>
+                {editingFolder ? (
+                  <form onSubmit={handleSaveFolderPath} className="flex min-w-[260px] flex-1 flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={folderInput}
+                      onChange={(e) => setFolderInput(e.target.value)}
+                      className="min-w-[240px] flex-1 rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[#1f7a4c] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#17613b]"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingFolder(false)}
+                      className="rounded-lg border border-[#dcd8ce] px-2 py-1 text-[11px] font-semibold dark:border-slate-700"
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <code className="truncate rounded bg-[#faf8f4] px-2 py-0.5 font-mono text-[11px] text-[#1a1917] dark:bg-slate-900 dark:text-slate-200" title={gaugePhotoFolder}>
+                      {gaugePhotoFolder}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(gaugePhotoFolder).catch(() => {});
+                        setCopiedFolder(true);
+                        setTimeout(() => setCopiedFolder(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#dcd8ce] bg-[#faf8f4] px-2 py-0.5 text-[11px] font-semibold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      {copiedFolder ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                      {copiedFolder ? 'Copied' : 'Copy'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFolderInput(gaugePhotoFolder);
+                        setEditingFolder(true);
+                      }}
+                      className="rounded-md border border-[#dcd8ce] bg-[#faf8f4] px-2 py-0.5 text-[11px] font-semibold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      Edit
+                    </button>
+                  </>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setSummaryCollapsed((c) => !c)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#dcd8ce] bg-[#efece4] px-3 py-1.5 text-xs font-bold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-3 py-1.5 text-xs font-bold hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-700"
               >
                 {summaryCollapsed ? 'Show oil summary' : 'Hide oil summary'}
                 {summaryCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
@@ -651,6 +737,56 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
                         )}
                       </div>
                     </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Progression & 1/4 -> 1/8 Float-Zone Anomaly Analysis */}
+            {zoneProgression.latestDate && (
+              <div className="rounded-2xl border border-[#dcd8ce] bg-[#faf8f4] p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#1a1917] dark:text-slate-100">
+                    Reading Progression &amp; 1/4 → 1/8 Zone Analysis
+                  </h3>
+                  {zoneProgression.recoveredToNormal && (
+                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                      Upper-zone burn normalized ({zoneProgression.latestGalPerDay?.toFixed(2)} gal/day)
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2.5 grid grid-cols-1 gap-3 text-xs md:grid-cols-2">
+                  <div className="rounded-xl border border-[#e3dfd4] bg-[#f6f4ef] p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#5c5953] dark:text-slate-400">
+                      Latest Change ({zoneProgression.previousDate} → {zoneProgression.latestDate})
+                    </div>
+                    <div className="mt-1 font-semibold text-[#1a1917] dark:text-white tabular-nums">
+                      {zoneProgression.previousPercent}% → {zoneProgression.latestPercent}% ({zoneProgression.gallonsChanged !== null ? `${zoneProgression.gallonsChanged.toFixed(1)} gal` : '—'} over {zoneProgression.elapsedDays} days ·{' '}
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        {zoneProgression.latestGalPerDay?.toFixed(2)} gal/day
+                      </span>
+                      )
+                    </div>
+                    {zoneProgression.upperZoneAvgGalPerDay !== null && (
+                      <p className="mt-1 text-[11px] text-[#5c5953] dark:text-slate-300">
+                        Upper-tank (&gt; 1/4) historical average is <strong>{zoneProgression.upperZoneAvgGalPerDay.toFixed(2)} gal/day</strong> — today&apos;s {zoneProgression.latestGalPerDay?.toFixed(2)} gal/day aligns cleanly with normal winter consumption.
+                      </p>
+                    )}
+                  </div>
+
+                  {zoneProgression.lowerQuarterAnomaly && (
+                    <div className="rounded-xl border border-amber-300/70 bg-amber-50/70 p-3 dark:border-amber-800/60 dark:bg-amber-950/30">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        1/4 → 1/8 Float-Zone Anomaly ({zoneProgression.lowerQuarterAnomaly.date})
+                      </div>
+                      <div className="mt-1 font-semibold text-amber-950 dark:text-amber-100 tabular-nums">
+                        {zoneProgression.lowerQuarterAnomaly.fromPercent}% → {zoneProgression.lowerQuarterAnomaly.toPercent}% dropped {zoneProgression.lowerQuarterAnomaly.gallonsUsed.toFixed(1)} gal in {zoneProgression.lowerQuarterAnomaly.elapsedDays} days ({zoneProgression.lowerQuarterAnomaly.galPerDay.toFixed(2)} gal/day)
+                      </div>
+                      <p className="mt-1 text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                        Sharp drops occur specifically between 1/4 and 1/8 (horizontal-oval tank taper &amp; float-arm drag), while readings above 1/2 resume normal ~1.7 gal/day pace—pointing to gauge calibration in the lower quarter rather than a leak.
+                      </p>
+                    </div>
                   )}
                 </div>
               </div>

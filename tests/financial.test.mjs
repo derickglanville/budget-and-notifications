@@ -21,6 +21,7 @@ import {
 } from '../src/utils/billMath.ts';
 import { escapeCSVCell, escapeHTML } from '../src/utils/money.ts';
 import {
+  analyzeGaugeZoneProgression,
   analyzeOilReadings,
   computeAnnualDeliveries,
   computeHDD,
@@ -346,6 +347,25 @@ test('Heating Oil overview helpers compute 7-day rates, monthly estimates, annua
   assert.ok(projDay3.estimatedGallons < projDay0.estimatedGallons);
   assert.equal(projDay3.daysSinceLastGauge, 3);
   assert.ok(projDay3.reserve25DateISO && projDay3.reserve25DateISO > '2026-12-18');
+
+  // Add Dec 19 reading (57.5%) and confirm 1/4 -> 1/8 anomaly isolation vs upper-zone normalization
+  const stateWithDec19 = {
+    ...state,
+    readings: [
+      { id: 'r0', date: '2026-11-14', time: '09:30', percent: 37.5, note: '' },
+      { id: 'r0b', date: '2026-11-21', time: '08:33', percent: 32.5, note: '' },
+      ...state.readings,
+      { id: 'r5', date: '2026-12-19', time: '09:43', percent: 57.5, note: '' },
+    ],
+  };
+  const analysisDec19 = analyzeOilReadings(stateWithDec19);
+  const zoneProg = analyzeGaugeZoneProgression(analysisDec19.intervals);
+  assert.equal(zoneProg.latestDate, '2026-12-19');
+  assert.equal(zoneProg.latestPercent, 57.5);
+  assert.equal(zoneProg.gallonsChanged, 6.87);
+  assert.equal(zoneProg.elapsedDays, 4);
+  assert.equal(zoneProg.lowerQuarterAnomaly?.date, '2026-12-12');
+  assert.equal(zoneProg.recoveredToNormal, true);
 });
 
 test('Spending classification excludes debt & transfers from direct spending and escapes CSV/HTML', () => {
