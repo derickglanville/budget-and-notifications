@@ -751,7 +751,9 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
                   </h3>
                   {zoneProgression.recoveredToNormal && (
                     <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                      Upper-zone burn normalized ({zoneProgression.latestGalPerDay?.toFixed(2)} gal/day)
+                      {zoneProgression.latestGalPerDay === 0
+                        ? 'Holding steady (~60% / ~165 gal range)'
+                        : `Upper-zone burn normalized (${zoneProgression.latestGalPerDay?.toFixed(2)} gal/day)`}
                     </span>
                   )}
                 </div>
@@ -761,7 +763,13 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
                       Latest Change ({zoneProgression.previousDate} → {zoneProgression.latestDate})
                     </div>
                     <div className="mt-1 font-semibold text-[#1a1917] dark:text-white tabular-nums">
-                      {zoneProgression.previousPercent}% → {zoneProgression.latestPercent}% ({zoneProgression.gallonsChanged !== null ? `${zoneProgression.gallonsChanged.toFixed(1)} gal` : '—'} over {zoneProgression.elapsedDays} days ·{' '}
+                      {zoneProgression.previousPercent}% → {zoneProgression.latestPercent}% (
+                      {zoneProgression.gallonsChanged !== null
+                        ? zoneProgression.gallonsChanged === 0
+                          ? '~0 gal dial change (160–170 gal range)'
+                          : `${zoneProgression.gallonsChanged.toFixed(1)} gal`
+                        : '—'}{' '}
+                      over {zoneProgression.elapsedDays} days ·{' '}
                       <span className="text-emerald-700 dark:text-emerald-300">
                         {zoneProgression.latestGalPerDay?.toFixed(2)} gal/day
                       </span>
@@ -769,7 +777,7 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
                     </div>
                     {zoneProgression.upperZoneAvgGalPerDay !== null && (
                       <p className="mt-1 text-[11px] text-[#5c5953] dark:text-slate-300">
-                        Upper-tank (&gt; 1/4) historical average is <strong>{zoneProgression.upperZoneAvgGalPerDay.toFixed(2)} gal/day</strong> — today&apos;s {zoneProgression.latestGalPerDay?.toFixed(2)} gal/day aligns cleanly with normal winter consumption.
+                        Upper-tank (&gt; 1/4) historical average is <strong>{zoneProgression.upperZoneAvgGalPerDay.toFixed(2)} gal/day</strong> — a flat/small change over {zoneProgression.elapsedDays} days at ~60% reflects coarse analog dial resolution (~5–10 gal) rather than an active drop.
                       </p>
                     )}
                   </div>
