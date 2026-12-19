@@ -1539,45 +1539,86 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
             )}
 
             {/* Hidden Bills Recovery Panel */}
-            {hiddenBills.length > 0 && (
-              <div className="rounded-xl border border-[#e3dfd4] bg-[#efece4] dark:border-slate-800 dark:bg-slate-800/40">
-                <button
-                  type="button"
-                  onClick={() => setHiddenExpanded((e) => !e)}
-                  className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold"
+            {hiddenBills.length > 0 && (() => {
+              const hiddenWithBalance = hiddenBills
+                .filter((hb) => toNum(hb.currentBalance) > 0.005)
+                .sort((a, b) => toNum(b.currentBalance) - toNum(a.currentBalance));
+              const hiddenZeroBalance = hiddenBills.filter((hb) => toNum(hb.currentBalance) <= 0.005);
+              const hiddenBalTotal = round2(hiddenWithBalance.reduce((s, hb) => s + toNum(hb.currentBalance), 0));
+
+              const renderHiddenCard = (hb: BillRecord) => (
+                <div
+                  key={hb.id}
+                  className="flex items-center justify-between rounded-lg border border-[#e3dfd4] bg-[#faf8f4] px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
                 >
-                  <span>
-                    Hidden Bills ({hiddenBills.length}) — still included in overall month totals &amp; Card Finder
-                  </span>
-                  <span>{hiddenExpanded ? 'Hide' : 'Show & Restore'}</span>
-                </button>
-                {hiddenExpanded && (
-                  <div className="grid grid-cols-1 gap-2 border-t border-[#e3dfd4] p-3 sm:grid-cols-2 lg:grid-cols-3 dark:border-slate-800">
-                    {hiddenBills.map((hb) => (
-                      <div
-                        key={hb.id}
-                        className="flex items-center justify-between rounded-lg border border-[#e3dfd4] bg-[#faf8f4] px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
-                      >
-                        <div>
-                          <div className="font-semibold">{hb.name}</div>
-                          <div className="text-[#6b675e]">
-                            {formatUSD(hb.amount)} · {hb.status} · Bal {formatUSD(hb.currentBalance)}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => updateBillField(hb.id, { hidden: false })}
-                          className="touch-target inline-flex items-center gap-1 rounded-lg border border-[#86efac] bg-[#ecfdf5] px-2 py-1 text-[11px] font-semibold text-[#065f46] dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200"
-                        >
-                          <Eye className="h-3 w-3" />
-                          Restore
-                        </button>
-                      </div>
-                    ))}
+                  <div>
+                    <div className="font-semibold">{hb.name}</div>
+                    <div className="text-[#6b675e]">
+                      {formatUSD(hb.amount)} · {hb.status} · Bal {formatUSD(hb.currentBalance)}
+                    </div>
                   </div>
-                )}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => updateBillField(hb.id, { hidden: false })}
+                    className="touch-target inline-flex items-center gap-1 rounded-lg border border-[#86efac] bg-[#ecfdf5] px-2 py-1 text-[11px] font-semibold text-[#065f46] dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200"
+                  >
+                    <Eye className="h-3 w-3" />
+                    Restore
+                  </button>
+                </div>
+              );
+
+              return (
+                <div className="rounded-xl border border-[#e3dfd4] bg-[#efece4] dark:border-slate-800 dark:bg-slate-800/40">
+                  <button
+                    type="button"
+                    onClick={() => setHiddenExpanded((e) => !e)}
+                    className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold"
+                  >
+                    <span>
+                      Hidden Bills ({hiddenBills.length}) — still included in overall month totals &amp; Card Finder
+                    </span>
+                    <span>{hiddenExpanded ? 'Hide' : 'Show & Restore'}</span>
+                  </button>
+                  {hiddenExpanded && (
+                    <div className="space-y-4 border-t border-[#e3dfd4] p-3 dark:border-slate-800">
+                      {/* Group 1: Balance > $0.00 */}
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                          <span>Balance &gt; $0.00 ({hiddenWithBalance.length})</span>
+                          <span className="tabular-nums">Combined Bal: {formatUSD(hiddenBalTotal)}</span>
+                        </div>
+                        {hiddenWithBalance.length > 0 ? (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {hiddenWithBalance.map(renderHiddenCard)}
+                          </div>
+                        ) : (
+                          <div className="rounded-lg border border-dashed border-[#dcd8ce] px-3 py-2 text-xs text-[#6b675e] dark:border-slate-700">
+                            No hidden bills with balance greater than $0.00.
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Group 2: Balance = $0.00 */}
+                      <div className="space-y-2 border-t border-[#e3dfd4] pt-3 dark:border-slate-800">
+                        <div className="text-[11px] font-bold uppercase tracking-wide text-[#5c5953] dark:text-slate-300">
+                          Balance = $0.00 ({hiddenZeroBalance.length})
+                        </div>
+                        {hiddenZeroBalance.length > 0 ? (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {hiddenZeroBalance.map(renderHiddenCard)}
+                          </div>
+                        ) : (
+                          <div className="rounded-lg border border-dashed border-[#dcd8ce] px-3 py-2 text-xs text-[#6b675e] dark:border-slate-700">
+                            No hidden bills with $0.00 balance.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
