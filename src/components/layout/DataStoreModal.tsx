@@ -23,6 +23,7 @@ import type { BillAuditEntry } from '../../types/index.ts';
 import { formatDateTimeNY } from '../../utils/dates.ts';
 import { checkStorageEstimate } from '../../utils/idb.ts';
 import { CloudAuthPanel } from './CloudAuthPanel.tsx';
+import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { Modal } from './Modal.tsx';
 import { SqliteExplorerPanel } from './SqliteExplorerPanel.tsx';
 
@@ -41,6 +42,7 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose, i
   const [auditLog, setAuditLog] = useState<BillAuditEntry[]>([]);
   const [storageInfo, setStorageInfo] = useState<{ usageMB: number; quotaMB: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingRestoreBackup, setPendingRestoreBackup] = useState<any | null>(null);
 
   // Import preview state
   const [importPreview, setImportPreview] = useState<{
@@ -170,12 +172,10 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose, i
   };
 
   const handleRestoreBackup = async (backupId: string) => {
-    if (!window.confirm(`Restore entire database state from backup "${backupId}"? Current unsaved changes will be replaced.`)) {
-      return;
-    }
     setBusy(true);
     try {
       await restoreBackup(backupId);
+      setPendingRestoreBackup(null);
       pushToast({ tone: 'success', title: 'Backup restored', detail: `Restored ${backupId}.` });
       await syncLatest();
       await loadTabData();
@@ -411,7 +411,7 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose, i
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => handleRestoreBackup(b.id)}
+                      onClick={() => setPendingRestoreBackup(b)}
                       className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
@@ -469,6 +469,35 @@ export const DataStoreModal: React.FC<DataStoreModalProps> = ({ open, onClose, i
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingRestoreBackup)}
+        onClose={() => !busy && setPendingRestoreBackup(null)}
+        onConfirm={() => (pendingRestoreBackup ? handleRestoreBackup(pendingRestoreBackup.id) : undefined)}
+        title="Confirm Backup Restore"
+        subtitle={pendingRestoreBackup ? pendingRestoreBackup.id : undefined}
+        tone="warning"
+        busy={busy}
+        message={
+          pendingRestoreBackup ? (
+            <>
+              Are you sure you want to restore the database state from snapshot{' '}
+              <strong>{pendingRestoreBackup.id}</strong>?
+            </>
+          ) : null
+        }
+        warningNote="Current unsaved changes and newer mutations will be replaced by this backup."
+        summaryItems={
+          pendingRestoreBackup
+            ? [
+                { label: 'Created', value: formatDateTimeNY(pendingRestoreBackup.createdAt) },
+                { label: 'Admin Months', value: pendingRestoreBackup.summary?.adminMonthCount ?? '—' },
+                { label: 'Bank Rows', value: pendingRestoreBackup.summary?.spendingRowCount ?? '—' },
+              ]
+            : []
+        }
+        confirmLabel={busy ? 'Restoring...' : 'Restore Backup'}
+      />
     </Modal>
   );
 };

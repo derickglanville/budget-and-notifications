@@ -21,6 +21,18 @@ export function shouldDefaultHidden(bill: Pick<BillRecord, 'name' | 'hidden'>, y
   return false;
 }
 
+/**
+ * Excludes future months (> current NY YYYY-MM) from saved historical charts and tables.
+ */
+export function filterUpToCurrentMonth(
+  monthKeys: string[],
+  asOfYM: string = getTodayNY().slice(0, 7)
+): string[] {
+  return [...monthKeys]
+    .filter((ym) => /^\d{4}-\d{2}$/.test(ym) && ym <= asOfYM)
+    .sort();
+}
+
 export function isExternallyPaidZeroBill(bill: BillRecord): boolean {
   return (
     bill.status === 'Paid' &&
@@ -375,6 +387,8 @@ export function copyMonthForward(source: MonthlyBudget, targetYM: string): Month
       paidDate: '',
       transactionNumber: '',
       proposedAmount: 0,
+      interestPaid: undefined,
+      principalPaid: undefined,
       status: isPaidOffZero ? 'Paid Off' : 'Unpaid',
       due: advanceDueDateToMonth(bill.due, targetYM),
       externallyPaid: false,
@@ -506,7 +520,7 @@ export function applyBillFieldPatch(bill: BillRecord, patch: Partial<BillRecord>
 
   if (
     patch.currentBalance === undefined &&
-    (patch.paidAmount !== undefined || patch.previousBalance !== undefined)
+    (patch.paidAmount !== undefined || patch.previousBalance !== undefined || patch.interestPaid !== undefined)
   ) {
     const prevBal = Math.max(0, toNum(next.previousBalance));
     const paidAmt = Math.max(0, toNum(next.paidAmount));
@@ -523,7 +537,8 @@ export function applyBillFieldPatch(bill: BillRecord, patch: Partial<BillRecord>
   const paymentFieldChanged =
     patch.paidAmount !== undefined ||
     patch.transactionNumber !== undefined ||
-    patch.paidDate !== undefined;
+    patch.paidDate !== undefined ||
+    patch.interestPaid !== undefined;
 
   if (paymentFieldChanged && patch.notes === undefined) {
     const paidAmt = toNum(next.paidAmount);

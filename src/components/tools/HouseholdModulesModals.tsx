@@ -32,6 +32,7 @@ import type {
 } from '../../types/index.ts';
 import { addMonthsISO, compareISODesc, formatDateNY, formatDateTimeNY, getTodayNY } from '../../utils/dates.ts';
 import { formatUSD, round2, toNum } from '../../utils/money.ts';
+import { ConfirmDialog } from '../layout/ConfirmDialog.tsx';
 import { Modal } from '../layout/Modal.tsx';
 
 /**
@@ -56,6 +57,7 @@ export const YorktownTaxesModal: React.FC<{ open: boolean; onClose: () => void }
   const { clientState, updateClientState, currentUser, pushToast } = useApp();
   const [tab, setTab] = useState<'school' | 'property'>('school');
   const [newRow, setNewRow] = useState({ description: '', amount: 4275.12, dueDate: '2027-01-31', paidDate: '' });
+  const [pendingDelete, setPendingDelete] = useState<YorktownTaxRecord | null>(null);
 
   const allTaxes = clientState?.yorktownTaxes || [];
   const filtered = useMemo(
@@ -97,12 +99,15 @@ export const YorktownTaxesModal: React.FC<{ open: boolean; onClose: () => void }
     pushToast({ tone: 'success', title: 'Added Yorktown tax record' });
   };
 
-  const handleDelete = async (row: YorktownTaxRecord) => {
-    if (!window.confirm(`Delete "${row.description}" (${row.dueDate})?`)) return;
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    const row = pendingDelete;
     await updateClientState((prev) => ({
       ...prev,
       yorktownTaxes: (prev.yorktownTaxes || []).filter((t) => t.id !== row.id),
     }));
+    setPendingDelete(null);
+    pushToast({ tone: 'info', title: 'Deleted tax record', detail: `${row.description} (${row.dueDate})` });
   };
 
   return (
@@ -229,7 +234,13 @@ export const YorktownTaxesModal: React.FC<{ open: boolean; onClose: () => void }
                     </span>
                   </td>
                   <td className="p-2 text-center">
-                    <button type="button" onClick={() => handleDelete(r)} className="text-rose-600">
+                    <button
+                      type="button"
+                      onClick={() => setPendingDelete(r)}
+                      title={`Delete ${r.description}`}
+                      aria-label={`Delete ${r.description}`}
+                      className="rounded p-1 text-rose-600 hover:bg-rose-500/10"
+                    >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </td>
@@ -239,6 +250,32 @@ export const YorktownTaxesModal: React.FC<{ open: boolean; onClose: () => void }
           </table>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={confirmDelete}
+        title="Confirm Tax Record Deletion"
+        subtitle={pendingDelete ? `${pendingDelete.description} · ${formatDateNY(pendingDelete.dueDate)}` : undefined}
+        message={
+          pendingDelete ? (
+            <>
+              Are you sure you want to delete <strong>{pendingDelete.description}</strong> (due{' '}
+              <strong>{formatDateNY(pendingDelete.dueDate)}</strong>)?
+            </>
+          ) : null
+        }
+        summaryItems={
+          pendingDelete
+            ? [
+                { label: 'Tax Type', value: pendingDelete.type === 'school' ? 'School Tax' : 'Property Tax' },
+                { label: 'Amount', value: formatUSD(pendingDelete.amount) },
+                { label: 'State', value: pendingDelete.paidDate ? `Paid ${formatDateNY(pendingDelete.paidDate)}` : 'Unpaid' },
+              ]
+            : []
+        }
+        confirmLabel="Delete Tax Record"
+      />
     </Modal>
   );
 };

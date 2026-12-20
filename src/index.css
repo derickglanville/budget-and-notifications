@@ -140,6 +140,41 @@
 .dark.lite-dark .spreadsheet-table thead th {
   background-color: #2d333b;
 }
+/* Compact fit-all Monthly Bills grid (crisp readable font without horizontal scroll) */
+.spreadsheet-table.bills-grid-table {
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+.spreadsheet-table.bills-grid-table .tabular-nums,
+.spreadsheet-table.bills-grid-table input {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.spreadsheet-table.bills-grid-table th,
+.spreadsheet-table.bills-grid-table td {
+  padding: 2.5px 3px;
+}
+.spreadsheet-table.bills-grid-table thead th {
+  white-space: normal;
+  font-size: 10.5px;
+  line-height: 1.12;
+  vertical-align: bottom;
+}
+.compact-date-input {
+  font-size: 10.5px;
+  letter-spacing: -0.02em;
+}
+.compact-date-input::-webkit-datetime-edit-fields-wrapper {
+  padding: 0;
+}
+.compact-date-input::-webkit-calendar-picker-indicator {
+  width: 10px;
+  height: 10px;
+  margin-left: 1px;
+  padding: 0;
+  opacity: 0.7;
+  cursor: pointer;
+}
 .spreadsheet-table tbody tr:nth-child(even) {
   background-color: rgba(239, 236, 228, 0.42);
 }

@@ -21,6 +21,7 @@ import {
   buildPortfolioAnalyticsSeries,
   buildTwoYearPayoffPlan,
   calculateBillRowMetrics,
+  filterUpToCurrentMonth,
   formatBillTicker,
   getBillIdentityKey,
   resolveEndLabelPositions,
@@ -104,6 +105,8 @@ export const IndividualBillHistoryModal: React.FC<{
 
   const activeBill = bills[selectedIdx] || initialBill;
 
+  const todayYM = getTodayNY().slice(0, 7);
+
   const historyRows = useMemo(() => {
     if (!activeBill) return [];
     const key = getBillIdentityKey(activeBill);
@@ -119,7 +122,7 @@ export const IndividualBillHistoryModal: React.FC<{
       diff: number;
     }[] = [];
 
-    for (const ym of Object.keys(allMonths).sort()) {
+    for (const ym of filterUpToCurrentMonth(Object.keys(allMonths), todayYM)) {
       const mb = allMonths[ym];
       const match = (mb.bills || []).find(
         (b) => getBillIdentityKey(b) === key || b.name.trim().toLowerCase() === activeBill.name.trim().toLowerCase()
@@ -148,10 +151,10 @@ export const IndividualBillHistoryModal: React.FC<{
   const descRows = useMemo(() => [...historyRows].reverse(), [historyRows]);
 
   const anchorMonth = useMemo(() => {
-    if (currentMonth) return currentMonth;
+    if (currentMonth && currentMonth <= todayYM) return currentMonth;
     if (historyRows.length > 0) return historyRows[historyRows.length - 1].month;
-    return getTodayNY().slice(0, 7);
-  }, [currentMonth, historyRows]);
+    return todayYM;
+  }, [currentMonth, historyRows, todayYM]);
 
   const payoffOptions = useMemo(() => {
     if (!activeBill) return null;
@@ -1029,17 +1032,19 @@ export const BalanceAnalyticsModal: React.FC<{
     fetchAdminArchives<BillSnapshot>('billSnapshots', 40).then((r) => setSnapshots(r.items || [])).catch(() => {});
   }, [open]);
 
+  const todayYM = getTodayNY().slice(0, 7);
+
   const mergedMonths = useMemo(() => {
-    if (!currentMonth) return allMonths;
+    if (!currentMonth || currentMonth.month > todayYM) return allMonths;
     return { ...allMonths, [currentMonth.month]: currentMonth };
-  }, [allMonths, currentMonth]);
+  }, [allMonths, currentMonth, todayYM]);
 
   const monthsAsc = useMemo(() => {
-    const keys = Object.keys(mergedMonths).sort();
+    const keys = filterUpToCurrentMonth(Object.keys(mergedMonths), todayYM);
     if (range === '6m') return keys.slice(-6);
     if (range === '1y') return keys.slice(-12);
     return keys;
-  }, [mergedMonths, range]);
+  }, [mergedMonths, range, todayYM]);
 
   const indexedSeries = useMemo(
     () =>

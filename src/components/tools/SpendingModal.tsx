@@ -39,6 +39,7 @@ import {
   summarizeIrregularPlan,
   summarizeSpending,
 } from '../../utils/spendingMath.ts';
+import { ConfirmDialog } from '../layout/ConfirmDialog.tsx';
 import { Modal } from '../layout/Modal.tsx';
 
 export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
@@ -49,6 +50,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [categories, setCategories] = useState<string[]>([]);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [planItems, setPlanItems] = useState<SpendingPlanItem[]>([]);
+  const [pendingDeletePlanIdx, setPendingDeletePlanIdx] = useState<number | null>(null);
   const [lastImport, setLastImport] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [importingKind, setImportingKind] = useState<'xlsx' | 'csv' | null>(null);
@@ -1108,8 +1110,9 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                   />
                   <button
                     type="button"
-                    onClick={() => setPlanItems((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => setPendingDeletePlanIdx(idx)}
                     className="rounded p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                    title="Remove planned item (requires confirmation)"
                     aria-label="Remove planned item"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -1766,6 +1769,47 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
           </div>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={pendingDeletePlanIdx !== null && Boolean(planItems[pendingDeletePlanIdx])}
+        onClose={() => setPendingDeletePlanIdx(null)}
+        onConfirm={() => {
+          if (pendingDeletePlanIdx === null) return;
+          const removed = planItems[pendingDeletePlanIdx];
+          setPlanItems((prev) => prev.filter((_, i) => i !== pendingDeletePlanIdx));
+          setPendingDeletePlanIdx(null);
+          if (removed) {
+            pushToast({
+              tone: 'info',
+              title: 'Removed planned item',
+              detail: `${removed.name || 'Planned item'} (${formatUSD(removed.amount)})`,
+            });
+          }
+        }}
+        title="Confirm Planned Item Removal"
+        subtitle={
+          pendingDeletePlanIdx !== null && planItems[pendingDeletePlanIdx]
+            ? planItems[pendingDeletePlanIdx].name || 'Unnamed planned item'
+            : undefined
+        }
+        message={
+          pendingDeletePlanIdx !== null && planItems[pendingDeletePlanIdx] ? (
+            <>
+              Are you sure you want to remove{' '}
+              <strong>{planItems[pendingDeletePlanIdx].name || 'this planned expense'}</strong> from the monthly plan?
+            </>
+          ) : null
+        }
+        summaryItems={
+          pendingDeletePlanIdx !== null && planItems[pendingDeletePlanIdx]
+            ? [
+                { label: 'Description', value: planItems[pendingDeletePlanIdx].name || 'Unnamed' },
+                { label: 'Planned Amount', value: formatUSD(planItems[pendingDeletePlanIdx].amount) },
+              ]
+            : []
+        }
+        confirmLabel="Remove Item"
+      />
     </Modal>
   );
 };

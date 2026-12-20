@@ -72,7 +72,7 @@ const DashboardShell: React.FC = () => {
         notificationBadgeCount={pendingAlertsCount}
       />
 
-      <main className={`${containerMaxClass} space-y-5 px-3 py-4 sm:px-5`}>
+      <main className={`${containerMaxClass} space-y-5 px-2 py-4 sm:px-3`}>
         {loading ? (
           <div className="rounded-2xl border border-[#e6e2d8] bg-[#faf8f4] p-10 text-center text-sm text-[#6b675e] shadow-[0_1px_3px_rgba(0,0,0,0.03)] dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             Loading {activeClient} workspace...

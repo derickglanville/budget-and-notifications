@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Database,
   Download,
   Play,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Table2,
@@ -18,6 +22,9 @@ import {
   type SqliteQueryResult,
   type SqliteTableInfo,
 } from '../../services/api.ts';
+import { formatPercent, formatUSD } from '../../utils/money.ts';
+import { summarizeSqliteQueryOutcome } from '../../utils/querySummary.ts';
+import { Modal } from './Modal.tsx';
 
 interface SampleQuery {
   id: string;
@@ -215,6 +222,28 @@ export const SqliteExplorerPanel: React.FC = () => {
   const [running, setRunning] = useState(false);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [result, setResult] = useState<SqliteQueryResult | null>(null);
+  const [lastQueryTitle, setLastQueryTitle] = useState<string>('SQLite Query Outcome');
+  const [lastExecutedSql, setLastExecutedSql] = useState<string>('');
+  const [outcomeModalOpen, setOutcomeModalOpen] = useState(false);
+  const [modalSearch, setModalSearch] = useState('');
+  const [showSqlInModal, setShowSqlInModal] = useState(false);
+
+  const outcomeSummary = useMemo(
+    () => (result ? summarizeSqliteQueryOutcome(result) : null),
+    [result]
+  );
+
+  const filteredModalRows = useMemo(() => {
+    if (!result) return [];
+    const q = modalSearch.trim().toLowerCase();
+    if (!q) return result.rows;
+    return result.rows.filter((row) =>
+      result.columns.some((c) => {
+        const val = row[c];
+        return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
+      })
+    );
+  }, [result, modalSearch]);
 
   const loadTables = async () => {
     setTablesLoading(true);
@@ -233,12 +262,21 @@ export const SqliteExplorerPanel: React.FC = () => {
     loadTables();
   }, []);
 
-  const executeSql = async (queryText: string) => {
+  const executeSql = async (queryText: string, explicitTitle?: string) => {
     setRunning(true);
     setQueryError(null);
+    const activeTitle =
+      explicitTitle ||
+      samples.find((s) => s.id === activeSampleId && s.sql.trim() === queryText.trim())?.title ||
+      'Custom SQLite Query Outcome';
     try {
       const res = await runSqliteQuery(queryText, maxRows);
       setResult(res);
+      setLastQueryTitle(activeTitle);
+      setLastExecutedSql(queryText);
+      setModalSearch('');
+      setShowSqlInModal(false);
+      setOutcomeModalOpen(true);
     } catch (err) {
       setQueryError(err instanceof Error ? err.message : 'Query execution failed.');
     } finally {
@@ -250,7 +288,7 @@ export const SqliteExplorerPanel: React.FC = () => {
     setActiveSampleId(sample.id);
     setSql(sample.sql);
     if (!tablesError) {
-      void executeSql(sample.sql);
+      void executeSql(sample.sql, sample.title);
     }
   };
 
@@ -263,7 +301,7 @@ export const SqliteExplorerPanel: React.FC = () => {
     setActiveSampleId('');
     setSql(previewSql);
     if (!tablesError) {
-      void executeSql(previewSql);
+      void executeSql(previewSql, `Table Preview: ${tableName}`);
     }
   };
 
@@ -488,15 +526,27 @@ export const SqliteExplorerPanel: React.FC = () => {
                 </button>
               </div>
 
-              {result && result.columns.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  className="touch-target inline-flex items-center gap-1.5 rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-1.5 text-xs font-semibold hover:bg-[#efece4] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Export CSV
-                </button>
+              {result && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setOutcomeModalOpen(true)}
+                    className="touch-target inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/12 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-cyan-300"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    Summary Dialog
+                  </button>
+                  {result.columns.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleExportCsv}
+                      className="touch-target inline-flex items-center gap-1.5 rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] px-3 py-1.5 text-xs font-semibold hover:bg-[#efece4] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Export CSV
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -568,6 +618,285 @@ export const SqliteExplorerPanel: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Vivid Polished Query Outcome Summary Dialog */}
+      <Modal
+        open={outcomeModalOpen && Boolean(result && outcomeSummary)}
+        onClose={() => setOutcomeModalOpen(false)}
+        title={lastQueryTitle}
+        subtitle={outcomeSummary?.narrative}
+        size="xl"
+        allowPopout
+      >
+        {result && outcomeSummary && (
+          <div className="space-y-4">
+            {/* Executive Status Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-slate-900 via-emerald-950/50 to-cyan-950/50 p-3.5 text-white shadow-sm">
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
+                    <span>Query Succeeded</span>
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/40">
+                      {outcomeSummary.rowCount} {outcomeSummary.rowCount === 1 ? 'row' : 'rows'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/20 px-2 py-0.5 text-[11px] font-semibold text-cyan-300">
+                      <Clock className="h-3 w-3" />
+                      {outcomeSummary.elapsedMs} ms
+                    </span>
+                    {outcomeSummary.truncated && (
+                      <span className="rounded-full bg-amber-500/25 px-2 py-0.5 text-[11px] font-bold text-amber-200 ring-1 ring-amber-400/40">
+                        Capped at {result.maxRows} rows
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-200/95">{outcomeSummary.narrative}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSqlInModal((v) => !v)}
+                  className="rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  {showSqlInModal ? 'Hide SQL' : 'View SQL'}
+                </button>
+                {result.columns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showSqlInModal && (
+              <pre className="max-h-40 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-cyan-200">
+                {lastExecutedSql}
+              </pre>
+            )}
+
+            {/* Dynamic Numeric Metric Summary Cards */}
+            {outcomeSummary.numericStats.length > 0 && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                {outcomeSummary.numericStats.slice(0, 4).map((st, idx) => {
+                  const accents = [
+                    'border-cyan-500/35 from-slate-900 to-cyan-950/60 text-cyan-300',
+                    'border-emerald-500/35 from-slate-900 to-emerald-950/55 text-emerald-300',
+                    'border-amber-500/35 from-slate-900 to-amber-950/50 text-amber-300',
+                    'border-violet-500/35 from-slate-900 to-violet-950/50 text-violet-300',
+                  ];
+                  const accent = accents[idx % accents.length];
+                  const fmt = (val: number) =>
+                    st.isCurrency ? formatUSD(val) : st.isPercent ? formatPercent(val) : val.toLocaleString();
+                  return (
+                    <div
+                      key={st.column}
+                      className={`rounded-xl border bg-gradient-to-br p-3 text-white shadow-sm ${accent}`}
+                    >
+                      <div className="truncate text-[11px] font-semibold uppercase tracking-wide">{st.label}</div>
+                      <div className="mt-1 text-xl font-extrabold tabular-nums text-white">
+                        {st.isPercent ? `${fmt(st.avg)} avg` : fmt(st.sum)}
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] text-slate-300 tabular-nums">
+                        {st.isPercent
+                          ? `Range ${fmt(st.min)} – ${fmt(st.max)}`
+                          : `Avg ${fmt(st.avg)} · Range ${fmt(st.min)} – ${fmt(st.max)}`}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Visual Distribution Charts */}
+            {(outcomeSummary.visualBars.length > 0 || outcomeSummary.statusBreakdown) && (
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+                {outcomeSummary.visualBars.length > 0 && (
+                  <div
+                    className={`rounded-2xl border border-[#dcd8ce] bg-slate-950 p-4 text-slate-100 shadow-md dark:border-slate-800 ${
+                      outcomeSummary.statusBreakdown ? 'lg:col-span-8' : 'lg:col-span-12'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold uppercase tracking-wide text-cyan-300">
+                        Top {outcomeSummary.visualBars.length} by{' '}
+                        {outcomeSummary.numericStats.find((n) => n.column === outcomeSummary.primaryMetricCol)?.label ||
+                          outcomeSummary.primaryMetricCol}
+                      </h4>
+                      <span className="text-[10.5px] text-slate-400">
+                        Ranked breakdown across returned rows
+                      </span>
+                    </div>
+                    <div className="mt-3 space-y-2">
+                      {outcomeSummary.visualBars.map((bar, i) => (
+                        <div key={`${bar.label}-${i}`} className="grid grid-cols-[125px_1fr_92px] items-center gap-2 text-xs">
+                          <span className="truncate font-semibold text-slate-200" title={bar.label}>
+                            {bar.label}
+                          </span>
+                          <div className="h-4 overflow-hidden rounded-full bg-slate-800/90">
+                            <div
+                              style={{ width: `${bar.pctOfMax}%` }}
+                              className={`h-full rounded-full bg-gradient-to-r ${
+                                i === 0
+                                  ? 'from-amber-400 to-orange-500'
+                                  : i % 2 === 1
+                                    ? 'from-cyan-500 to-teal-400'
+                                    : 'from-sky-500 to-indigo-400'
+                              }`}
+                            />
+                          </div>
+                          <span className="text-right font-bold tabular-nums text-white">
+                            {bar.formattedValue}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {outcomeSummary.statusBreakdown && (
+                  <div
+                    className={`rounded-2xl border border-[#dcd8ce] bg-slate-950 p-4 text-slate-100 shadow-md dark:border-slate-800 ${
+                      outcomeSummary.visualBars.length > 0 ? 'lg:col-span-4' : 'lg:col-span-12'
+                    }`}
+                  >
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-emerald-300">
+                      {outcomeSummary.statusBreakdown.column} Breakdown
+                    </h4>
+                    <div className="mt-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-800">
+                      {outcomeSummary.statusBreakdown.segments.map((seg, i) => {
+                        const segColors = ['bg-emerald-500', 'bg-amber-400', 'bg-cyan-500', 'bg-rose-500', 'bg-violet-500'];
+                        return (
+                          <div
+                            key={seg.value}
+                            style={{ width: `${Math.max(4, seg.pct)}%` }}
+                            className={segColors[i % segColors.length]}
+                            title={`${seg.value}: ${seg.count} (${seg.pct}%)`}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="mt-3 space-y-1.5">
+                      {outcomeSummary.statusBreakdown.segments.map((seg, i) => {
+                        const pillTones = [
+                          'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+                          'border-amber-500/40 bg-amber-500/15 text-amber-300',
+                          'border-cyan-500/40 bg-cyan-500/15 text-cyan-300',
+                          'border-rose-500/40 bg-rose-500/15 text-rose-300',
+                        ];
+                        return (
+                          <div key={seg.value} className="flex items-center justify-between text-xs tabular-nums">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10.5px] font-bold ${pillTones[i % pillTones.length]}`}>
+                              {seg.value}
+                            </span>
+                            <span className="font-semibold text-slate-200">
+                              {seg.count} ({seg.pct}%)
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Searchable Formatted Results Table */}
+            <div className="space-y-2 rounded-2xl border border-[#e3dfd4] bg-[#faf8f4] p-3 dark:border-slate-800 dark:bg-slate-900/70">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#1a1917] dark:text-slate-100">
+                  Returned Records ({filteredModalRows.length}
+                  {modalSearch.trim() ? ` of ${result.rows.length}` : ''})
+                </span>
+                <div className="relative w-full sm:w-64">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6b675e]" />
+                  <input
+                    value={modalSearch}
+                    onChange={(e) => setModalSearch(e.target.value)}
+                    placeholder="Filter returned rows..."
+                    className="w-full rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] py-1 pl-8 pr-2.5 text-xs outline-none focus:border-[#1f7a4c] dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-[340px] overflow-auto rounded-xl border border-[#e3dfd4] dark:border-slate-800">
+                <table className="spreadsheet-table w-full text-left text-xs tabular-nums">
+                  <thead className="sticky top-0 bg-[#edeae2] text-[#4a463f] dark:bg-slate-800 dark:text-slate-300">
+                    <tr>
+                      {result.columns.map((col) => (
+                        <th key={col} className="whitespace-nowrap p-2 font-semibold">
+                          {col}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#e3dfd4] dark:divide-slate-800">
+                    {filteredModalRows.map((row, idx) => (
+                      <tr key={idx} className="hover:bg-[#efece4] dark:hover:bg-slate-800/40">
+                        {result.columns.map((col) => {
+                          const raw = row[col];
+                          const stat = outcomeSummary.numericStats.find((n) => n.column === col);
+                          const cell = formatCellPreview(raw);
+                          const num = typeof raw === 'number' ? raw : Number(raw);
+                          const formatted =
+                            !cell.isNull && stat && Number.isFinite(num)
+                              ? stat.isCurrency
+                                ? formatUSD(num)
+                                : stat.isPercent
+                                  ? formatPercent(num)
+                                  : num.toLocaleString()
+                              : cell.text;
+                          const isStatusCol = col.toLowerCase() === 'status' && !cell.isNull;
+                          return (
+                            <td
+                              key={col}
+                              title={cell.fullTitle}
+                              className={`max-w-[280px] truncate p-2 ${
+                                stat ? 'text-right font-semibold' : ''
+                              } ${cell.isNull ? 'italic text-[#9b968c] dark:text-slate-500' : ''}`}
+                            >
+                              {isStatusCol ? (
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+                                    String(raw) === 'Paid'
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : String(raw) === 'Paid Off'
+                                        ? 'bg-slate-500/20 text-slate-600 dark:text-slate-300'
+                                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {formatted}
+                                </span>
+                              ) : (
+                                formatted
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                    {filteredModalRows.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={Math.max(result.columns.length, 1)}
+                          className="p-6 text-center text-[#6b675e]"
+                        >
+                          {result.rows.length === 0 ? 'Query succeeded with 0 rows.' : 'No rows match your filter.'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

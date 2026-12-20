@@ -13,6 +13,7 @@ import {
   calculateBillRowMetrics,
   calculateMonthSummary,
   copyMonthForward,
+  filterUpToCurrentMonth,
   formatBillTicker,
   isBillPaymentComplete,
   resolveEndLabelPositions,
@@ -23,6 +24,8 @@ import { escapeCSVCell, escapeHTML } from '../src/utils/money.ts';
 import {
   analyzeGaugeZoneProgression,
   analyzeOilReadings,
+  buildGaugeCycleSnapshots,
+  buildTankProjectionAndYearReport,
   computeAnnualDeliveries,
   computeHDD,
   computeLiveGaugeProjection,
@@ -37,6 +40,7 @@ import {
   summarizeIrregularPlan,
   summarizeSpending,
 } from '../src/utils/spendingMath.ts';
+import { summarizeSqliteQueryOutcome } from '../src/utils/querySummary.ts';
 
 test('Admin month summary handles hidden bills, Paid Off, externally paid $0, and cash flow', () => {
   const month = {
@@ -248,6 +252,11 @@ test('Pre-July 2026 default hidden bills, recurring Yorktown & Insurance, and Co
   assert.equal(chaseJan.paidDate, '');
   assert.equal(chaseJan.status, 'Unpaid');
   assert.equal(chaseJan.due, '2027-01-20');
+
+  assert.deepEqual(
+    filterUpToCurrentMonth(['2026-10', '2026-12', '2027-01', '2027-02'], '2026-12'),
+    ['2026-10', '2026-12']
+  );
 });
 
 test('Indexed Balance Progress uses 100 baseline and respects exclusions', () => {
@@ -331,6 +340,8 @@ test('Heating Oil overview helpers compute 7-day rates, monthly estimates, annua
   assert.equal(bars7d.latestInterval?.label, '12-15');
   assert.equal(bars7d.latestInterval?.elapsedDays, 3);
 
+  const monthlyDefault = computeMonthlyUseEstimates(state.deliveries);
+  assert.equal(monthlyDefault.year, 2026);
   const monthly2025 = computeMonthlyUseEstimates(state.deliveries, 2025);
   assert.equal(monthly2025.year, 2025);
   const dec2025 = monthly2025.months.find((m) => m.label === 'Dec');
@@ -340,6 +351,9 @@ test('Heating Oil overview helpers compute 7-day rates, monthly estimates, annua
   assert.equal(annual.completedYears.length, 1);
   assert.equal(annual.completedYears[0].gallons, 285);
   assert.equal(annual.completedYears[0].cost, 939);
+  assert.equal(annual.allYears[0].year, 2026);
+  assert.equal(annual.allYears[0].gallons, 150);
+  assert.equal(annual.allYears[1].year, 2025);
 
   const projDay0 = computeLiveGaugeProjection(state, analysis, '2026-12-15');
   const projDay3 = computeLiveGaugeProjection(state, analysis, '2026-12-18');
@@ -373,6 +387,60 @@ test('Heating Oil overview helpers compute 7-day rates, monthly estimates, annua
   assert.equal(dial60.rangeMin, 160);
   assert.equal(dial60.rangeMax, 170);
   assert.match(dial60.summaryText, /between the 1\/2 mark.*5\/8 mark.*closer to 5\/8/);
+
+  // Weather-aware Dec 15 anomaly calculation metadata for tooltip
+  const stateWithWeather = {
+    ...state,
+    weatherDays: [
+      { date: '2026-12-06', meanTempF: 41.9, hdd: 23.1 },
+      { date: '2026-12-12', meanTempF: 38.9, hdd: 26.1 },
+      { date: '2026-12-13', meanTempF: 40.6, hdd: 24.4 },
+      { date: '2026-12-14', meanTempF: 51.7, hdd: 13.3 },
+      { date: '2026-12-15', meanTempF: 58.6, hdd: 6.4 },
+      { date: '2026-12-19', meanTempF: 33.1, hdd: 31.9 },
+    ],
+    readings: [
+      { id: 'w1', date: '2026-12-05', time: '08:47', percent: 20, note: '' },
+      { id: 'w2', date: '2026-12-12', time: '08:55', percent: 15, note: '' },
+      { id: 'w3', date: '2026-12-15', time: '11:30', percent: 62, note: '' },
+      { id: 'w4', date: '2026-12-19', time: '10:03', percent: 60, note: '' },
+    ],
+  };
+  const weatherBars = computeOilUseIntervals7Day(analyzeOilReadings(stateWithWeather).intervals, 6);
+  const dec15Bar = weatherBars.bars.find((b) => b.label === '12-15');
+  assert.equal(dec15Bar?.prevGallons, 41.25);
+  assert.equal(dec15Bar?.deliveredGallons, 150);
+  assert.equal(dec15Bar?.currGallons, 170.5);
+  assert.equal(dec15Bar?.gallonsUsed, 20.75);
+  assert.equal(dec15Bar?.gallonsPer7Days, 48.4);
+  assert.equal(dec15Bar?.avgTempF, 50.3);
+  assert.equal(dec15Bar?.avgHDD, 14.7);
+  assert.equal(dec15Bar?.unitPricePerGal, 3.5);
+  assert.equal(dec15Bar?.dailyCost, 24.22); // 6.92 gal/day * $3.50/gal
+  assert.equal(dec15Bar?.intervalCost, 72.63); // 20.75 gal * $3.50/gal
+  assert.equal(dec15Bar?.isAnomaly, true);
+  assert.match(dec15Bar?.anomalyReason || '', /50\.3°F weather/);
+
+  // Circular snapshot cycling for Previous / Forward gauge buttons
+  const sameDaySnapshots = buildGaugeCycleSnapshots(state.readings, 275, projDay0, '2026-12-15');
+  assert.equal(sameDaySnapshots.length, 4); // avoids duplicate same-day live snapshot
+  assert.equal(sameDaySnapshots[0].isLive, true);
+  assert.equal(sameDaySnapshots[0].date, '2026-12-15');
+  assert.equal(sameDaySnapshots[1].date, '2026-12-12'); // 1 click Previous moves directly to 12/12
+
+  const laterDaySnapshots = buildGaugeCycleSnapshots(state.readings, 275, projDay3, '2026-12-18');
+  assert.equal(laterDaySnapshots.length, 5); // includes auto-adjusted live day + all 4 physical readings
+  assert.equal(laterDaySnapshots[0].id, '__live__');
+  assert.equal(laterDaySnapshots[1].date, '2026-12-15');
+
+  // Tank projection chart series: dates to 1/4 tank & zero + yearly summary
+  const report = buildTankProjectionAndYearReport(state, analysis, projDay0, '2026-12-15', 2026);
+  assert.ok(report.quarterTankDateISO && report.quarterTankDateISO > '2026-12-15');
+  assert.ok(report.zeroTankDateISO && report.zeroTankDateISO > report.quarterTankDateISO);
+  assert.equal(report.selectedYear, 2026);
+  assert.equal(report.yearDeliveredGallons, 150);
+  assert.ok(report.timelinePoints.some((p) => p.milestone === 'quarter' && p.percent === 25));
+  assert.ok(report.timelinePoints.some((p) => p.milestone === 'zero' && p.percent === 0));
 });
 
 test('Spending classification excludes debt & transfers from direct spending and escapes CSV/HTML', () => {
@@ -477,6 +545,14 @@ test('sortBillsByDueDate orders chronologically and applyBillFieldPatch updates 
   assert.equal(good.currentBalance, 4797.3);
   assert.equal(calculateBillRowMetrics(good, 'previous').diff, -108.7);
   assert.equal(good.notes, 'Good Payment');
+
+  // Editing Int. directly recalculates Cur Bal, Diff, effectiveInterest, and Prin Paid
+  const manualInt = applyBillFieldPatch(good, { interestPaid: 95 });
+  assert.equal(manualInt.currentBalance, 4784); // 4906 - 217 + 95
+  const intMetrics = calculateBillRowMetrics(manualInt, 'previous');
+  assert.equal(intMetrics.effectiveInterest, 95);
+  assert.equal(intMetrics.interestIsEstimate, false);
+  assert.equal(intMetrics.effectivePrincipal, 122); // 217 - 95
 });
 
 test('isBillPaymentComplete and buildPaymentAnalysis compute exact principal, interest %, and balance reduction', () => {
@@ -825,4 +901,30 @@ test('buildMonthlyPayoffScenario uses other cards True Min $ and separates Cash 
   assert.equal(withReserve.canPayOffInFullThisMonth, true);
   assert.equal(withReserve.projectedBalanceAfterPayment, 0);
   assert.ok(withReserve.unusedSurplusAfterPayoff > 1400);
+});
+
+test('summarizeSqliteQueryOutcome computes KPI stats, status breakdown, and visual bars for SQLite query dialog', () => {
+  const outcome = summarizeSqliteQueryOutcome({
+    columns: ['bill_name', 'type', 'amount', 'apr', 'current_balance', 'status'],
+    rows: [
+      { bill_name: 'Bank of America', type: 'Credit Card', amount: 220, apr: 21.74, current_balance: 6896.28, status: 'Paid' },
+      { bill_name: 'American Express', type: 'Credit Card', amount: 422, apr: 25.74, current_balance: 8182.72, status: 'Paid' },
+      { bill_name: 'QuickSilver-CapOne', type: 'Credit Card', amount: 160, apr: 26.74, current_balance: 2734.88, status: 'Unpaid' },
+    ],
+    rowCount: 3,
+    maxRows: 250,
+    truncated: false,
+    elapsedMs: 4,
+  });
+
+  assert.equal(outcome.rowCount, 3);
+  assert.equal(outcome.primaryMetricCol, 'current_balance');
+  assert.equal(outcome.visualBars.length, 3);
+  assert.equal(outcome.visualBars[0].label, 'American Express');
+  assert.equal(outcome.visualBars[0].pctOfMax, 100);
+  assert.equal(outcome.statusBreakdown?.column, 'Status');
+  assert.equal(outcome.statusBreakdown?.segments[0].value, 'Paid');
+  assert.equal(outcome.statusBreakdown?.segments[0].count, 2);
+  assert.match(outcome.narrative, /Returned 3 rows across 6 columns in 4 ms/);
+  assert.match(outcome.narrative, /\$17,813\.88/);
 });

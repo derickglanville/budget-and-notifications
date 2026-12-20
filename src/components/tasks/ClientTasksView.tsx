@@ -14,6 +14,7 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import type { TaskPriority, TaskRecord, TaskStatus } from '../../types/index.ts';
 import { formatDateNY, formatDateTimeNY } from '../../utils/dates.ts';
+import { ConfirmDialog } from '../layout/ConfirmDialog.tsx';
 import { Modal } from '../layout/Modal.tsx';
 
 const STATUS_OPTIONS: TaskStatus[] = [
@@ -43,6 +44,7 @@ export const ClientTasksView: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
+  const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskRecord | null>(null);
   const [isNewTask, setIsNewTask] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [showWorkSchedule, setShowWorkSchedule] = useState(false);
@@ -150,7 +152,6 @@ export const ClientTasksView: React.FC = () => {
   };
 
   const handleDeleteTask = async (task: TaskRecord) => {
-    if (!window.confirm(`Delete task "${task.title}"? This action is recorded in history.`)) return;
     const nowIso = new Date().toISOString();
     await updateClientState((prev) => ({
       ...prev,
@@ -169,6 +170,7 @@ export const ClientTasksView: React.FC = () => {
         ...(prev.history || []),
       ].slice(0, 500),
     }));
+    setPendingDeleteTask(null);
     setEditingTask(null);
     pushToast({ tone: 'info', title: 'Task deleted', detail: task.title });
   };
@@ -658,7 +660,7 @@ export const ClientTasksView: React.FC = () => {
               {!isNewTask ? (
                 <button
                   type="button"
-                  onClick={() => handleDeleteTask(editingTask)}
+                  onClick={() => setPendingDeleteTask(editingTask)}
                   className="touch-target inline-flex items-center gap-1 rounded-xl border border-rose-300 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -686,6 +688,32 @@ export const ClientTasksView: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteTask)}
+        onClose={() => setPendingDeleteTask(null)}
+        onConfirm={() => (pendingDeleteTask ? handleDeleteTask(pendingDeleteTask) : undefined)}
+        title="Confirm Task Deletion"
+        subtitle={pendingDeleteTask ? `${pendingDeleteTask.category || 'Uncategorized'} · ${pendingDeleteTask.status}` : undefined}
+        message={
+          pendingDeleteTask ? (
+            <>
+              Are you sure you want to delete task <strong>{pendingDeleteTask.title}</strong>?
+            </>
+          ) : null
+        }
+        warningNote="This deletion will be permanently recorded in task history."
+        summaryItems={
+          pendingDeleteTask
+            ? [
+                { label: 'Owner', value: pendingDeleteTask.owner || activeClient },
+                { label: 'Priority', value: pendingDeleteTask.priority },
+                { label: 'Progress', value: `${pendingDeleteTask.percent}%` },
+              ]
+            : []
+        }
+        confirmLabel="Delete Task"
+      />
     </section>
   );
 };
