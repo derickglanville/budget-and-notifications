@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Maximize2, Minimize2, X } from 'lucide-react';
 
 interface ModalProps {
@@ -25,7 +25,12 @@ export const Modal: React.FC<ModalProps> = ({
   const [poppedOut, setPoppedOut] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const launcherRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const titleId = useId();
 
+  // Only manage focus & body scroll on open/close transitions — never on parent re-renders
+  // (inline onClose callbacks change identity on every keystroke inside child forms).
   useEffect(() => {
     if (!open) return;
     launcherRef.current = document.activeElement as HTMLElement | null;
@@ -33,20 +38,35 @@ export const Modal: React.FC<ModalProps> = ({
     document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
+      if (e.key !== 'Escape') return;
+      const openDialogs = document.querySelectorAll('[data-modal-dialog="true"]');
+      if (openDialogs.length > 0 && openDialogs[openDialogs.length - 1] !== dialogRef.current) {
+        return;
       }
+      e.stopPropagation();
+      onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
-    setTimeout(() => dialogRef.current?.focus(), 0);
+
+    const focusTimer = window.setTimeout(() => {
+      const dialogEl = dialogRef.current;
+      if (!dialogEl) return;
+      if (dialogEl.contains(document.activeElement)) return;
+      dialogEl.focus();
+    }, 0);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
+      window.clearTimeout(focusTimer);
       window.removeEventListener('keydown', onKeyDown);
-      launcherRef.current?.focus?.();
+      const remainingDialogs = document.querySelectorAll('[data-modal-dialog="true"]').length;
+      if (remainingDialogs <= 1) {
+        document.body.style.overflow = prevOverflow === 'hidden' ? '' : prevOverflow;
+      }
+      if (launcherRef.current && launcherRef.current.isConnected) {
+        launcherRef.current.focus?.();
+      }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -65,19 +85,20 @@ export const Modal: React.FC<ModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-2 sm:p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) onCloseRef.current();
       }}
     >
       <div
         ref={dialogRef}
+        data-modal-dialog="true"
         tabIndex={-1}
         className={`${widthClass} flex flex-col overflow-hidden rounded-2xl border border-[#e3dfd4] bg-[#faf8f4] text-[#1a1917] shadow-2xl outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e3dfd4] bg-[#efece4] px-4 py-3 dark:border-slate-800 dark:bg-slate-950/70">
           <div className="min-w-0 flex-1">
-            <h2 id="modal-title" className="truncate text-base font-bold tracking-tight text-[#1a1917] sm:text-lg dark:text-slate-100">
+            <h2 id={titleId} className="truncate text-base font-bold tracking-tight text-[#1a1917] sm:text-lg dark:text-slate-100">
               {title}
             </h2>
             {subtitle && (

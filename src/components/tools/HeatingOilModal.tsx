@@ -2068,14 +2068,14 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
         {editingDelivery && (
           <form onSubmit={handleSaveDeliveryEdit} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
+              <label className="min-w-0 space-y-1">
                 <span className="block font-semibold text-[#4a463f] dark:text-slate-300">Date</span>
                 <input
                   type="date"
                   required
                   value={editingDelivery.date}
                   onChange={(e) => setEditingDelivery({ ...editingDelivery, date: e.target.value })}
-                  className="w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                  className="w-full min-w-0 max-w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
                 />
               </label>
               <label className="space-y-1">
@@ -2231,23 +2231,23 @@ export const HeatingOilModal: React.FC<{ open: boolean; onClose: () => void }> =
           return (
             <form onSubmit={handleSaveReadingEdit} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <label className="space-y-1">
+                <label className="min-w-0 space-y-1">
                   <span className="block font-semibold text-[#4a463f] dark:text-slate-300">Date</span>
                   <input
                     type="date"
                     required
                     value={editingReading.date}
                     onChange={(e) => setEditingReading({ ...editingReading, date: e.target.value })}
-                    className="w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    className="w-full min-w-0 max-w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
                   />
                 </label>
-                <label className="space-y-1">
+                <label className="min-w-0 space-y-1">
                   <span className="block font-semibold text-[#4a463f] dark:text-slate-300">Time</span>
                   <input
                     type="time"
                     value={editingReading.time}
                     onChange={(e) => setEditingReading({ ...editingReading, time: e.target.value })}
-                    className="w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    className="w-full min-w-0 max-w-full rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
                   />
                 </label>
                 <label className="space-y-1">
