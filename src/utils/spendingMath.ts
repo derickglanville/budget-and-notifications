@@ -1,6 +1,46 @@
 import type { BankTransaction, BillRecord, MonthlyBudget, SpendingPlanItem } from '../types/index.ts';
 import { getBillIdentityKey, shouldDefaultHidden } from './billMath.ts';
 import { fromCents, round2, toCents, toNum } from './money.ts';
+import spendingRules from './spendingRules.json' with { type: 'json' };
+
+export function classifyBankTransaction(
+  description: string,
+  deposit: number | null,
+  deduct: number | null
+): { kind: BankTransaction['kind']; category: string } {
+  const desc = String(description || '').toUpperCase();
+  const isOutflow = deduct !== null && deduct !== undefined && Number(deduct) < 0;
+  const isInflow = deposit !== null && deposit !== undefined && Number(deposit) > 0;
+
+  if (spendingRules.transferKeywords.some((kw) => desc.includes(kw))) {
+    return { kind: 'transfer', category: 'Own-account transfer' };
+  }
+  if (spendingRules.debtKeywords.some((kw) => desc.includes(kw))) {
+    return { kind: 'debt', category: 'Credit-card and loan payments' };
+  }
+  if (spendingRules.socialSecurityKeywords.some((kw) => desc.includes(kw))) {
+    return { kind: 'other', category: 'Social Security Payment' };
+  }
+  if (desc.includes('ZELLE')) {
+    if (isInflow && !isOutflow) return { kind: 'other', category: 'Deposit / other' };
+    if (spendingRules.familyZelleKeywords.some((kw) => desc.includes(kw))) {
+      return { kind: 'transfer', category: 'Own-account transfer' };
+    }
+    return { kind: 'spending', category: 'Zelle' };
+  }
+  if (isInflow && !isOutflow) {
+    return { kind: 'other', category: 'Deposit / other' };
+  }
+  if (isOutflow) {
+    for (const rule of spendingRules.rules) {
+      if (rule.keywords.some((kw) => desc.includes(kw))) {
+        return { kind: rule.kind as BankTransaction['kind'], category: rule.category };
+      }
+    }
+    return { kind: 'spending', category: 'Other / review' };
+  }
+  return { kind: 'other', category: 'Deposit / other' };
+}
 
 export interface CategoryDetail {
   category: string;
@@ -39,7 +79,8 @@ export function getEffectiveKind(tx: BankTransaction, effectiveCategory: string)
   if (catLower.includes('credit-card') || catLower.includes('loan payment')) return 'debt';
   if (catLower.includes('own-account') || catLower.includes('transfer')) return 'transfer';
   if (catLower.includes('deposit') || catLower.includes('social security')) return 'other';
-  if (tx.kind === 'debt' || tx.kind === 'transfer') return tx.kind;
+  const hasExplicitOverride = Boolean(tx.overrideCategory && tx.overrideCategory === effectiveCategory);
+  if (!hasExplicitOverride && (tx.kind === 'debt' || tx.kind === 'transfer')) return tx.kind;
   if (tx.deduct !== null && tx.deduct !== undefined && toNum(tx.deduct) < 0) return 'spending';
   return tx.kind || 'other';
 }

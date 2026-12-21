@@ -1,41 +1,36 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as XLSX from 'xlsx';
 import { getDb, BACKUP_DIR } from './db.mjs';
 import { computeTransactionId } from './seed.mjs';
 
 const xlsxLib = XLSX.default || XLSX;
+const SPENDING_RULES = JSON.parse(
+  fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'utils', 'spendingRules.json'), 'utf8')
+);
 
 export function classifyBankTransaction(description, deposit, deduct) {
   const desc = String(description || '').toUpperCase();
   const isOutflow = deduct !== null && deduct !== undefined && Number(deduct) < 0;
   const isInflow = deposit !== null && deposit !== undefined && Number(deposit) > 0;
 
-  if (desc.includes('ONLINE TRANSFER') || desc.includes('TRANSFER TO') || desc.includes('TRANSFER FROM')) {
+  if (SPENDING_RULES.transferKeywords.some((kw) => desc.includes(kw))) {
     return { kind: 'transfer', category: 'Own-account transfer' };
   }
-  if (
-    desc.includes('CHASE CREDIT') ||
-    desc.includes('CAPITAL ONE') ||
-    desc.includes('CITI CARD') ||
-    desc.includes('AMEX') ||
-    desc.includes('AMERICAN EXPRESS') ||
-    desc.includes('DISCOVER') ||
-    desc.includes('BARCLAYCARD') ||
-    desc.includes('SYNCHRONY') ||
-    desc.includes('GREENSKY') ||
-    desc.includes('LOAN PMT') ||
-    desc.includes('MARCUS')
-  ) {
+  if (SPENDING_RULES.debtKeywords.some((kw) => desc.includes(kw))) {
     return { kind: 'debt', category: 'Credit-card and loan payments' };
+  }
+  if (SPENDING_RULES.socialSecurityKeywords.some((kw) => desc.includes(kw))) {
+    return { kind: 'other', category: 'Social Security Payment' };
   }
   if (desc.includes('ZELLE')) {
     // Section 8: Zelle classified by actual direction/purpose rather than assuming purchase
-    if (isInflow) {
+    if (isInflow && !isOutflow) {
       return { kind: 'other', category: 'Deposit / other' };
     }
-    if (desc.includes('PATRICK') || desc.includes('DERICK') || desc.includes('THEODORE') || desc.includes('GLANVILLE')) {
+    if (SPENDING_RULES.familyZelleKeywords.some((kw) => desc.includes(kw))) {
       return { kind: 'transfer', category: 'Own-account transfer' };
     }
     return { kind: 'spending', category: 'Zelle' };
@@ -43,19 +38,12 @@ export function classifyBankTransaction(description, deposit, deduct) {
   if (isInflow && !isOutflow) {
     return { kind: 'other', category: 'Deposit / other' };
   }
-  if (desc.includes('WHOLEFDS') || desc.includes('SHOPRITE') || desc.includes('ACME') || desc.includes('STOP & SHOP') || desc.includes('COSTCO') || desc.includes('BJ')) {
-    return { kind: 'spending', category: 'Groceries' };
-  }
-  if (desc.includes('CON ED') || desc.includes('VERIZON') || desc.includes('YOUTUBE') || desc.includes('NETFLIX') || desc.includes('OPTIMUM')) {
-    return { kind: 'spending', category: 'Utilities and subscriptions' };
-  }
-  if (desc.includes('EXXON') || desc.includes('SHELL') || desc.includes('MOBIL') || desc.includes('EZPASS') || desc.includes('UBER')) {
-    return { kind: 'spending', category: 'Transportation' };
-  }
-  if (desc.includes('CVS') || desc.includes('WALGREENS') || desc.includes('PHARMACY') || desc.includes('HOSPITAL') || desc.includes('MEDICAL')) {
-    return { kind: 'spending', category: 'Medical' };
-  }
   if (isOutflow) {
+    for (const rule of SPENDING_RULES.rules) {
+      if (rule.keywords.some((kw) => desc.includes(kw))) {
+        return { kind: rule.kind, category: rule.category };
+      }
+    }
     return { kind: 'spending', category: 'Other / review' };
   }
   return { kind: 'other', category: 'Deposit / other' };
@@ -758,7 +746,9 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
         consumedIds.add(exact.id);
         keptIds.add(exact.id);
         updatedCount++;
-        const preservedCat = overrides[exact.id] || exact.category || row.category;
+        const isDefaultFallbackCat =
+          !exact.category || exact.category === 'Other / review' || exact.category === 'Deposit / other';
+        const preservedCat = overrides[exact.id] || (isDefaultFallbackCat ? row.category : exact.category);
         updateMatched.run(
           row.description,
           row.deposit,
@@ -810,7 +800,9 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
         consumedIds.add(chosen.id);
         keptIds.add(chosen.id);
         updatedCount++;
-        const preservedCat = overrides[chosen.id] || chosen.category || row.category;
+        const isDefaultFallbackCat =
+          !chosen.category || chosen.category === 'Other / review' || chosen.category === 'Deposit / other';
+        const preservedCat = overrides[chosen.id] || (isDefaultFallbackCat ? row.category : chosen.category);
         updateMatched.run(
           row.description,
           row.deposit,

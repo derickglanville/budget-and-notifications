@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { BankTransaction } from '../types/index.ts';
 import { idbGet, idbSet } from './idb.ts';
+import { classifyBankTransaction } from './spendingMath.ts';
 
 const IDB_LOCAL_SPENDING_TX_KEY = 'spending_local_transactions_v1';
 const IDB_LOCAL_SPENDING_LAST_IMPORT_KEY = 'spending_local_last_import_v1';
@@ -22,57 +23,7 @@ export function classifyBankDescriptionClient(
   deposit: number | null,
   deduct: number | null
 ): { kind: BankTransaction['kind']; category: string } {
-  const desc = String(description || '').toUpperCase();
-  const isOutflow = deduct !== null && deduct !== undefined && Number(deduct) < 0;
-  const isInflow = deposit !== null && deposit !== undefined && Number(deposit) > 0;
-
-  if (desc.includes('ONLINE TRANSFER') || desc.includes('TRANSFER TO') || desc.includes('TRANSFER FROM')) {
-    return { kind: 'transfer', category: 'Own-account transfer' };
-  }
-  if (
-    desc.includes('CHASE CREDIT') ||
-    desc.includes('CAPITAL ONE') ||
-    desc.includes('CITI CARD') ||
-    desc.includes('AMEX') ||
-    desc.includes('AMERICAN EXPRESS') ||
-    desc.includes('DISCOVER') ||
-    desc.includes('BARCLAYCARD') ||
-    desc.includes('SYNCHRONY') ||
-    desc.includes('GREENSKY') ||
-    desc.includes('LOAN PMT') ||
-    desc.includes('MARCUS')
-  ) {
-    return { kind: 'debt', category: 'Credit-card and loan payments' };
-  }
-  if (desc.includes('ZELLE')) {
-    if (isInflow) return { kind: 'other', category: 'Deposit / other' };
-    if (desc.includes('PATRICK') || desc.includes('DERICK') || desc.includes('THEODORE') || desc.includes('GLANVILLE')) {
-      return { kind: 'transfer', category: 'Own-account transfer' };
-    }
-    return { kind: 'spending', category: 'Zelle' };
-  }
-  if (isInflow && !isOutflow) return { kind: 'other', category: 'Deposit / other' };
-  if (
-    desc.includes('WHOLEFDS') ||
-    desc.includes('SHOPRITE') ||
-    desc.includes('ACME') ||
-    desc.includes('STOP & SHOP') ||
-    desc.includes('COSTCO') ||
-    desc.includes('BJ')
-  ) {
-    return { kind: 'spending', category: 'Groceries' };
-  }
-  if (desc.includes('CON ED') || desc.includes('VERIZON') || desc.includes('YOUTUBE') || desc.includes('NETFLIX') || desc.includes('OPTIMUM')) {
-    return { kind: 'spending', category: 'Utilities and subscriptions' };
-  }
-  if (desc.includes('EXXON') || desc.includes('SHELL') || desc.includes('MOBIL') || desc.includes('EZPASS') || desc.includes('UBER')) {
-    return { kind: 'spending', category: 'Transportation' };
-  }
-  if (desc.includes('CVS') || desc.includes('WALGREENS') || desc.includes('PHARMACY') || desc.includes('HOSPITAL') || desc.includes('MEDICAL')) {
-    return { kind: 'spending', category: 'Medical' };
-  }
-  if (isOutflow) return { kind: 'spending', category: 'Other / review' };
-  return { kind: 'other', category: 'Deposit / other' };
+  return classifyBankTransaction(description, deposit, deduct);
 }
 
 function parseFlexibleDateClient(val: unknown): string {
@@ -440,6 +391,22 @@ export async function getLocalBrowserSpendingData(month: string, scope: 'month' 
   const transactions =
     scope === 'month' && month ? all.filter((t) => (t.date || '').startsWith(month)) : all;
   return { transactions, lastImport };
+}
+
+export async function saveLocalBrowserSpendingTransactions(rows: BankTransaction[]) {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  const existing = (await idbGet<BankTransaction[]>(IDB_LOCAL_SPENDING_TX_KEY)) || [];
+  const merged = new Map<string, BankTransaction>();
+  for (const r of existing) {
+    if (r.id) merged.set(r.id, r);
+  }
+  for (const r of rows) {
+    if (r.id) merged.set(r.id, r);
+  }
+  const sorted = Array.from(merged.values()).sort(
+    (a, b) => (b.date || '').localeCompare(a.date || '') || Number(a.sheetRow || 0) - Number(b.sheetRow || 0)
+  );
+  await idbSet(IDB_LOCAL_SPENDING_TX_KEY, sorted);
 }
 
 export async function parseAndStoreBudgetXlsxLocally(base64: string, sourceFilename: string): Promise<LocalImportOutcome> {

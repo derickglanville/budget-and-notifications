@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Cloud, CloudUpload, DownloadCloud, KeyRound, LogIn, LogOut, ShieldCheck } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { useApp } from '../../context/AppContext.tsx';
-import { exportAdminTransfer, importAdminTransfer } from '../../services/api.ts';
+import { exportAdminTransfer, fetchSpendingData, importAdminTransfer } from '../../services/api.ts';
 import {
   clearRuntimeFirebaseConfig,
   getSavedFirebaseConfig,
@@ -92,11 +92,23 @@ export const CloudAuthPanel: React.FC<{ onAuthenticated?: () => void }> = ({ onA
     setError(null);
     try {
       const transfer = await exportAdminTransfer();
-      const res = await firestorePushLocalTransfer(transfer, fbUser?.email || currentUser);
+      const spending = await fetchSpendingData(transfer?.state?.billMonth || '2026-12', 'all').catch(() => null);
+      const res = await firestorePushLocalTransfer(
+        transfer,
+        fbUser?.email || currentUser,
+        spending
+          ? {
+              transactions: spending.transactions,
+              categories: spending.categories,
+              overrides: spending.overrides,
+              spendingPlan: spending.spendingPlan,
+            }
+          : undefined
+      );
       pushToast({
         tone: 'success',
         title: 'Pushed local SQLite → Firebase Firestore',
-        detail: `${res.monthCount} monthly budgets synced to cloud.`,
+        detail: `${res.monthCount} monthly budgets & ${res.spendingRowCount ?? 0} bank transactions synced to cloud.`,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to push local state to Firestore.');

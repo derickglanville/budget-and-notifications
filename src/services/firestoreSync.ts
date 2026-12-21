@@ -7,6 +7,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import type {
+  BankTransaction,
   BillAuditEntry,
   BillSnapshot,
   ClientId,
@@ -340,6 +341,102 @@ export async function firestoreSaveSpendingPlan(month: string, items: SpendingPl
   return { ok: true, spendingPlan: plan };
 }
 
+export async function firestoreSaveSpendingTransactions(rows: BankTransaction[]) {
+  const { db } = requireFirestore();
+  const nowIso = new Date().toISOString();
+  const byYear = new Map<number, BankTransaction[]>();
+  for (const tx of rows) {
+    const yr = Number(String(tx.date || '').slice(0, 4));
+    if (!Number.isFinite(yr) || yr < 2000) continue;
+    const compact: BankTransaction = {
+      id: tx.id,
+      date: tx.date,
+      description: tx.description,
+      deposit: tx.deposit ?? null,
+      deduct: tx.deduct ?? null,
+      balance: tx.balance ?? null,
+      category: tx.category,
+      kind: tx.kind,
+      ...(tx.overrideCategory ? { overrideCategory: tx.overrideCategory } : {}),
+      ...(tx.sheetRow ? { sheetRow: tx.sheetRow } : {}),
+      ...(tx.sourceFile ? { sourceFile: tx.sourceFile } : {}),
+    };
+    const arr = byYear.get(yr) || [];
+    arr.push(compact);
+    byYear.set(yr, arr);
+  }
+
+  const years = Array.from(byYear.keys()).sort((a, b) => b - a);
+  await Promise.all(
+    years.map((yr) => {
+      const yrRows = byYear.get(yr) || [];
+      return setDoc(doc(db, 'tracker_state', `admin-glanville-spending-sync-${yr}`), {
+        year: yr,
+        rows: yrRows,
+        rowCount: yrRows.length,
+        updatedAt: nowIso,
+      });
+    })
+  );
+
+  await setDoc(doc(db, 'tracker_state', 'admin-glanville-spending-sync-index'), {
+    years,
+    rowCount: rows.length,
+    updatedAt: nowIso,
+  });
+
+  return { ok: true, years, rowCount: rows.length, updatedAt: nowIso };
+}
+
+export async function firestoreFetchSpendingTransactions(
+  month: string,
+  scope: 'month' | '12m' | 'all'
+): Promise<{ transactions: BankTransaction[]; updatedAt: string | null }> {
+  const { db } = requireFirestore();
+  const idxSnap = await getDoc(doc(db, 'tracker_state', 'admin-glanville-spending-sync-index')).catch(() => null);
+  if (!idxSnap || !idxSnap.exists()) {
+    return { transactions: [], updatedAt: null };
+  }
+  const idxData = idxSnap.data() as { years?: number[]; updatedAt?: string };
+  const availableYears = Array.isArray(idxData.years) ? idxData.years : [];
+  if (availableYears.length === 0) {
+    return { transactions: [], updatedAt: idxData.updatedAt || null };
+  }
+
+  const targetYear = Number(String(month || '').slice(0, 4)) || new Date().getFullYear();
+  const yearsToFetch =
+    scope === 'month'
+      ? availableYears.filter((y) => y === targetYear)
+      : scope === '12m'
+      ? availableYears.filter((y) => y === targetYear || y === targetYear - 1)
+      : availableYears;
+
+  const finalYears = yearsToFetch.length > 0 ? yearsToFetch : availableYears.slice(0, 2);
+  const snaps = await Promise.all(
+    finalYears.map((yr) =>
+      getDoc(doc(db, 'tracker_state', `admin-glanville-spending-sync-${yr}`)).catch(() => null)
+    )
+  );
+
+  const all: BankTransaction[] = [];
+  for (const snap of snaps) {
+    if (snap && snap.exists()) {
+      const yrRows = ((snap.data() as { rows?: BankTransaction[] }).rows || []) as BankTransaction[];
+      all.push(...yrRows);
+    }
+  }
+  all.sort((a, b) => (b.date || '').localeCompare(a.date || '') || Number(a.sheetRow || 0) - Number(b.sheetRow || 0));
+
+  const filtered =
+    scope === 'month' && month
+      ? all.filter((t) => (t.date || '').startsWith(month))
+      : scope === '12m'
+      ? all.slice(0, 1500)
+      : all;
+
+  return { transactions: filtered, updatedAt: idxData.updatedAt || null };
+}
+
 export async function firestoreSaveSpendingCategories(categories: string[], overrides: Record<string, string>) {
   const { db } = requireFirestore();
   const nowIso = new Date().toISOString();
@@ -365,7 +462,16 @@ export async function firestoreFetchMediaBlob(id: string) {
  * Push a full Admin JSON Transfer (from local SQLite) up to Firebase Firestore so
  * away-from-home mobile devices immediately see desktop edits.
  */
-export async function firestorePushLocalTransfer(transfer: any, actorEmail: string) {
+export async function firestorePushLocalTransfer(
+  transfer: any,
+  actorEmail: string,
+  spending?: {
+    transactions?: BankTransaction[];
+    categories?: string[];
+    overrides?: Record<string, string>;
+    spendingPlan?: { month: string; items: SpendingPlanItem[] };
+  }
+) {
   const { db } = requireFirestore();
   const nowIso = new Date().toISOString();
   const monthlyBudgets = transfer?.state?.monthlyBudgets || {};
@@ -403,5 +509,17 @@ export async function firestorePushLocalTransfer(transfer: any, actorEmail: stri
     });
   }
 
-  return { ok: true, pushedAt: nowIso, monthCount: Object.keys(monthlyBudgets).length };
+  let spendingRowCount = 0;
+  if (spending?.categories || spending?.overrides) {
+    await firestoreSaveSpendingCategories(spending.categories || [], spending.overrides || {});
+  }
+  if (spending?.spendingPlan?.month && Array.isArray(spending.spendingPlan.items)) {
+    await firestoreSaveSpendingPlan(spending.spendingPlan.month, spending.spendingPlan.items);
+  }
+  if (Array.isArray(spending?.transactions) && spending.transactions.length > 0) {
+    const res = await firestoreSaveSpendingTransactions(spending.transactions);
+    spendingRowCount = res.rowCount;
+  }
+
+  return { ok: true, pushedAt: nowIso, monthCount: Object.keys(monthlyBudgets).length, spendingRowCount };
 }

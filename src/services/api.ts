@@ -15,7 +15,9 @@ import {
   getLocalBrowserSpendingData,
   parseAndStoreBudgetXlsxLocally,
   parseAndStoreCheckingCsvLocally,
+  saveLocalBrowserSpendingTransactions,
 } from '../utils/spendingImport.ts';
+import { classifyBankTransaction } from '../utils/spendingMath.ts';
 import { getFirebaseClients } from './firebaseClient.ts';
 import {
   firestoreFetchAdminMonth,
@@ -24,10 +26,12 @@ import {
   firestoreFetchClientWorkspace,
   firestoreFetchMediaBlob,
   firestoreFetchSpendingMeta,
+  firestoreFetchSpendingTransactions,
   firestoreSaveAdminMonth,
   firestoreSaveClientWorkspace,
   firestoreSaveSpendingCategories,
   firestoreSaveSpendingPlan,
+  firestoreSaveSpendingTransactions,
 } from './firestoreSync.ts';
 
 const API_BASE = '/api';
@@ -402,27 +406,141 @@ export async function fetchAdminArchives<T = BillSnapshot | BillAuditEntry | His
   }
 }
 
+let lastCloudSpendingSyncAt = 0;
+
+export async function syncSpendingToCloud(
+  payload: {
+    transactions?: BankTransaction[];
+    categories?: string[];
+    overrides?: Record<string, string>;
+    spendingPlan?: { month: string; items: SpendingPlanItem[] };
+  },
+  force = false
+) {
+  if (!isCloudSignedIn()) return;
+  const now = Date.now();
+  if (!force && now - lastCloudSpendingSyncAt < 60_000) return;
+  lastCloudSpendingSyncAt = now;
+  try {
+    if (payload.categories || payload.overrides) {
+      await firestoreSaveSpendingCategories(payload.categories || [], payload.overrides || {});
+    }
+    if (payload.spendingPlan?.month && Array.isArray(payload.spendingPlan.items)) {
+      await firestoreSaveSpendingPlan(payload.spendingPlan.month, payload.spendingPlan.items);
+    }
+    if (payload.transactions && payload.transactions.length > 0) {
+      await firestoreSaveSpendingTransactions(payload.transactions);
+    }
+  } catch {
+    // non-fatal cloud background sync failure
+  }
+}
+
 export async function fetchSpendingData(month: string, scope: 'month' | '12m' | 'all' = 'month') {
   try {
-    return await requestJson<{
+    const res = await requestJson<{
       transactions: BankTransaction[];
       categories: string[];
       overrides: Record<string, string>;
       spendingPlan: { month: string; items: SpendingPlanItem[]; updatedAt?: string };
       lastImport: { job_name: string; finished_at: string; message: string; source_signature: string; record_count: number } | null;
     }>(`/admin/spending?month=${encodeURIComponent(month)}&scope=${scope}`);
+
+    if (res.transactions.length > 0) {
+      void saveLocalBrowserSpendingTransactions(res.transactions).catch(() => {});
+    }
+    if (isCloudSignedIn() && scope === 'all' && res.transactions.length > 0) {
+      void syncSpendingToCloud({
+        transactions: res.transactions,
+        categories: res.categories,
+        overrides: res.overrides,
+        spendingPlan: res.spendingPlan,
+      });
+    } else if (isCloudSignedIn() && res.transactions.length > 0 && Date.now() - lastCloudSpendingSyncAt >= 60_000) {
+      // Also mirror full SQLite spending history to cloud in background so mobile/iPad always has transactions
+      void requestJson<{
+        transactions: BankTransaction[];
+        categories: string[];
+        overrides: Record<string, string>;
+        spendingPlan: { month: string; items: SpendingPlanItem[] };
+      }>(`/admin/spending?month=${encodeURIComponent(month)}&scope=all`)
+        .then((full) =>
+          syncSpendingToCloud({
+            transactions: full.transactions,
+            categories: full.categories,
+            overrides: full.overrides,
+            spendingPlan: res.spendingPlan,
+          })
+        )
+        .catch(() => {});
+    }
+    return res;
   } catch (err) {
     if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
-      const local = await getLocalBrowserSpendingData(month, scope);
-      const meta = isCloudSignedIn()
-        ? await firestoreFetchSpendingMeta(month).catch(() => ({ categories: [], overrides: {}, spendingPlan: { month, items: [] } }))
-        : { categories: [], overrides: {}, spendingPlan: { month, items: [] } };
+      const [localAll, cloudMeta, cloudTx] = await Promise.all([
+        getLocalBrowserSpendingData(month, 'all'),
+        isCloudSignedIn()
+          ? firestoreFetchSpendingMeta(month).catch(() => ({
+              categories: [] as string[],
+              overrides: {} as Record<string, string>,
+              spendingPlan: { month, items: [] as SpendingPlanItem[] },
+            }))
+          : Promise.resolve({
+              categories: [] as string[],
+              overrides: {} as Record<string, string>,
+              spendingPlan: { month, items: [] as SpendingPlanItem[] },
+            }),
+        isCloudSignedIn()
+          ? firestoreFetchSpendingTransactions(month, 'all').catch(() => ({ transactions: [] as BankTransaction[], updatedAt: null }))
+          : Promise.resolve({ transactions: [] as BankTransaction[], updatedAt: null as string | null }),
+      ]);
+
+      const merged = new Map<string, BankTransaction>();
+      for (const tx of cloudTx.transactions) {
+        if (tx.id) merged.set(tx.id, tx);
+      }
+      for (const tx of localAll.transactions) {
+        if (tx.id) merged.set(tx.id, tx);
+      }
+
+      const ovr: Record<string, string> = cloudMeta.overrides || {};
+      const normalized = Array.from(merged.values())
+        .map((tx) => {
+          const fallbackCat = !tx.category || tx.category === 'Other / review' || tx.category === 'Deposit / other';
+          const autoCls = fallbackCat ? classifyBankTransaction(tx.description, tx.deposit, tx.deduct) : null;
+          const cat = (tx.id ? ovr[tx.id] : '') || tx.overrideCategory || (autoCls ? autoCls.category : tx.category) || 'Other / review';
+          const kind = autoCls ? autoCls.kind : tx.kind;
+          return { ...tx, category: cat, kind };
+        })
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || Number(a.sheetRow || 0) - Number(b.sheetRow || 0));
+
+      if (normalized.length > 0) {
+        void saveLocalBrowserSpendingTransactions(normalized).catch(() => {});
+      }
+
+      const scopedTx =
+        scope === 'month' && month
+          ? normalized.filter((t) => (t.date || '').startsWith(month))
+          : scope === '12m'
+          ? normalized.slice(0, 1500)
+          : normalized;
+
       return {
-        transactions: local.transactions,
-        categories: meta.categories,
-        overrides: meta.overrides,
-        spendingPlan: meta.spendingPlan,
-        lastImport: local.lastImport,
+        transactions: scopedTx,
+        categories: cloudMeta.categories,
+        overrides: ovr,
+        spendingPlan: cloudMeta.spendingPlan,
+        lastImport:
+          localAll.lastImport ||
+          (cloudTx.updatedAt
+            ? {
+                job_name: 'firestore-cloud-sync',
+                finished_at: cloudTx.updatedAt,
+                message: `Loaded ${normalized.length} transactions from Firebase Cloud`,
+                source_signature: 'firestore',
+                record_count: normalized.length,
+              }
+            : null),
       };
     }
     throw err;
@@ -430,10 +548,33 @@ export async function fetchSpendingData(month: string, scope: 'month' | '12m' | 
 }
 
 export async function saveSpendingOverride(id: string, category: string, kind?: string) {
-  return requestJson<{ ok: boolean }>('/admin/spending/override', {
-    method: 'PUT',
-    body: JSON.stringify({ id, category, kind }),
-  });
+  try {
+    const res = await requestJson<{ ok: boolean }>('/admin/spending/override', {
+      method: 'PUT',
+      body: JSON.stringify({ id, category, kind }),
+    });
+    if (isCloudSignedIn()) {
+      void fetchSpendingData('2026-12', 'month')
+        .then((d) => firestoreSaveSpendingCategories(d.categories, d.overrides))
+        .catch(() => {});
+    }
+    return res;
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
+      const local = await getLocalBrowserSpendingData('', 'all');
+      const updated = local.transactions.map((tx) =>
+        tx.id === id ? { ...tx, category, overrideCategory: category, ...(kind ? { kind: kind as BankTransaction['kind'] } : {}) } : tx
+      );
+      await saveLocalBrowserSpendingTransactions(updated);
+      if (isCloudSignedIn()) {
+        const meta = await firestoreFetchSpendingMeta('2026-12').catch(() => ({ categories: [] as string[], overrides: {} as Record<string, string> }));
+        const nextOverrides = { ...(meta.overrides || {}), [id]: category };
+        await firestoreSaveSpendingCategories(meta.categories || [], nextOverrides);
+      }
+      return { ok: true };
+    }
+    throw err;
+  }
 }
 
 export async function addSpendingCategory(category: string) {
@@ -481,7 +622,7 @@ export async function saveSpendingPlan(month: string, items: SpendingPlanItem[])
 
 export async function importCheckingCsv(csvText: string, fileName: string) {
   try {
-    return await requestJson<{
+    const res = await requestJson<{
       status: string;
       message?: string;
       sourceFilename: string;
@@ -495,9 +636,24 @@ export async function importCheckingCsv(csvText: string, fileName: string) {
       method: 'POST',
       body: JSON.stringify({ csvText, fileName }),
     });
+    if (isCloudSignedIn()) {
+      void requestJson<{
+        transactions: BankTransaction[];
+        categories: string[];
+        overrides: Record<string, string>;
+      }>('/admin/spending?scope=all')
+        .then((full) => syncSpendingToCloud(full, true))
+        .catch(() => {});
+    }
+    return res;
   } catch (err) {
     if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
-      return parseAndStoreCheckingCsvLocally(csvText, fileName);
+      const res = await parseAndStoreCheckingCsvLocally(csvText, fileName);
+      if (isCloudSignedIn()) {
+        const local = await getLocalBrowserSpendingData('', 'all');
+        void syncSpendingToCloud({ transactions: local.transactions }, true);
+      }
+      return res;
     }
     throw err;
   }
@@ -505,7 +661,7 @@ export async function importCheckingCsv(csvText: string, fileName: string) {
 
 export async function importBudgetWorkbook(base64: string, fileName: string) {
   try {
-    return await requestJson<{
+    const res = await requestJson<{
       status: string;
       message?: string;
       sourceFilename: string;
@@ -519,9 +675,24 @@ export async function importBudgetWorkbook(base64: string, fileName: string) {
       method: 'POST',
       body: JSON.stringify({ base64, fileName }),
     });
+    if (isCloudSignedIn()) {
+      void requestJson<{
+        transactions: BankTransaction[];
+        categories: string[];
+        overrides: Record<string, string>;
+      }>('/admin/spending?scope=all')
+        .then((full) => syncSpendingToCloud(full, true))
+        .catch(() => {});
+    }
+    return res;
   } catch (err) {
     if (err instanceof ApiError && err.code === 'CONNECTION_REFUSED') {
-      return parseAndStoreBudgetXlsxLocally(base64, fileName);
+      const res = await parseAndStoreBudgetXlsxLocally(base64, fileName);
+      if (isCloudSignedIn()) {
+        const local = await getLocalBrowserSpendingData('', 'all');
+        void syncSpendingToCloud({ transactions: local.transactions }, true);
+      }
+      return res;
     }
     throw err;
   }

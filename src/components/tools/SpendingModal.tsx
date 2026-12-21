@@ -1166,10 +1166,60 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               </form>
             </div>
 
+            {(catFilter !== 'ALL' || descFilter !== 'ALL' || search.trim() !== '') && (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+                <span>
+                  Filtered view active
+                  {catFilter !== 'ALL' ? ` · Category: ${catFilter}` : ''}
+                  {descFilter !== 'ALL' ? ` · Merchant filtered` : ''}
+                  {search.trim() ? ` · Search: "${search.trim()}"` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCatFilter('ALL');
+                    setDescFilter('ALL');
+                    setSearch('');
+                  }}
+                  className="font-bold underline hover:text-amber-700 dark:hover:text-white"
+                >
+                  Clear filter
+                </button>
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {summary.categoryBreakdown.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[#dcd8ce] p-3 text-center text-xs text-[#6b675e] dark:border-slate-700">
-                  No direct spending transactions in this filter.
+                <div className="space-y-2 rounded-lg border border-dashed border-[#dcd8ce] p-3 text-center text-xs text-[#6b675e] dark:border-slate-700 dark:text-slate-300">
+                  <div>
+                    {transactions.length === 0
+                      ? `No bank transactions loaded for ${formatMonthLabel(month)}.`
+                      : 'No direct spending transactions match the current filter.'}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {scope === 'month' && transactions.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setScope('12m')}
+                        className="rounded-lg border border-[#dcd8ce] bg-[#efece4] px-2.5 py-1 text-[11px] font-semibold text-[#1a1917] hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        Show 12 Months
+                      </button>
+                    )}
+                    {(catFilter !== 'ALL' || descFilter !== 'ALL' || search.trim() !== '') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatFilter('ALL');
+                          setDescFilter('ALL');
+                          setSearch('');
+                        }}
+                        className="rounded-lg bg-[#1f7a4c] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#17613b]"
+                      >
+                        Reset Filter
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 summary.categoryBreakdown.map((c) => {

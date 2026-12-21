@@ -1,0 +1,78 @@
+{
+  "transferKeywords": [
+    "ONLINE TRANSFER",
+    "TRANSFER TO",
+    "TRANSFER FROM"
+  ],
+  "familyZelleKeywords": [
+    "PATRICK",
+    "DERICK",
+    "THEODORE",
+    "GLANVILLE"
+  ],
+  "debtKeywords": [
+    "CHASE CREDIT",
+    "CAPITAL ONE",
+    "CITI CARD",
+    "AMEX",
+    "AMERICAN EXPRESS",
+    "DISCOVER",
+    "BARCLAYCARD",
+    "SYNCHRONY",
+    "GREENSKY",
+    "LOAN PMT",
+    "MARCUS",
+    "APPLECARD",
+    "SYF PAYMNT",
+    "BEST BUY PAYMENT",
+    "BANK OF AMERICA PAYMENT",
+    "WELLS FARGO CARD"
+  ],
+  "socialSecurityKeywords": [
+    "SSA TREAS",
+    "XXSOC SEC",
+    "SOC SEC"
+  ],
+  "rules": [
+    {
+      "category": "ATM Withdrawal",
+      "kind": "spending",
+      "keywords": ["ATM WITHDRAWAL", "ATM ID "]
+    },
+    {
+      "category": "Medical",
+      "kind": "spending",
+      "keywords": ["CVS", "WALGREENS", "PHARMACY", "HOSPITAL", "MEDICAL", "MYCHART", "NYP ", "DENTAL", "OPTOM", "URGENT CARE"]
+    },
+    {
+      "category": "Transportation",
+      "kind": "spending",
+      "keywords": ["GULF OIL", "EXXON", "SHELL", "MOBIL", "EZPASS", "UBER", "LYFT", "GEICO"]
+    },
+    {
+      "category": "Subscription",
+      "kind": "spending",
+      "keywords": ["NYTIMES", "EXPERIAN", "MICROSOFT*", "SPOTIFY", "HULU", "APPLE.COM/BILL", "PEACOCK", "PARAMOUNT"]
+    },
+    {
+      "category": "Utilities and subscriptions",
+      "kind": "spending",
+      "keywords": ["CON ED", "VERIZON", "YOUTUBETV", "YOUTUBE TV", "YOUTUBE", "NETFLIX", "OPTIMUM", "SUNRUN", "AMAZON PRIME"]
+    },
+    {
+      "category": "Groceries",
+      "kind": "spending",
+      "keywords": ["WHOLEFDS", "SHOPRITE", "ACME", "STOP & SHOP", "COSTCO", "BJS WHOLESALE", "BJ'S", "BJ ", "TRADER JOE", "DECICCO", "UNCLE GIUSEPPE", "FOOD MARKET", "SUPERMARKET"]
+    },
+    {
+      "category": "Dining",
+      "kind": "spending",
+      "keywords": ["MCDONALD", "PIZZA", "CACCIATORI", "GOLDEN HOUSE", "RESTA", "TURKISH GRIL", "SALSA FRESCA", "STARBUCKS", "DUNKIN", "PANERA", "CHIPOTLE", "DINER", "CAFE", "COFFEE", "BAGEL", "BAKERY", "DELI"]
+    },
+    {
+      "category": "Shopping and home",
+      "kind": "spending",
+      "keywords": ["HOME DEPOT", "HOMEGOODS", "HOMESENSE", "LOWE'S", "LOWE 'S", "LOWES", "AMAZON", "AMZN", "WM SUPERCENTER", "WAL-MART", "WALMART", "TARGET", "USPS", "BEST BUY"]
+    }
+  ]
+}

@@ -35,6 +35,7 @@ import {
   percentToGallons,
 } from '../src/utils/oilMath.ts';
 import {
+  classifyBankTransaction,
   matchesCompoundSearch,
   summarizeCreditCardProgress,
   summarizeIrregularPlan,
@@ -466,6 +467,43 @@ test('Spending classification excludes debt & transfers from direct spending and
   assert.equal(matchesCompoundSearch('ZELLE TO THEODORE A GLANVILLE ON 12/18 REF # W', 'Zelle & Theo'), true);
   assert.equal(matchesCompoundSearch('ZELLE TO PATRICK GLANVILLE', 'Zelle & Theo'), false);
   assert.equal(matchesCompoundSearch('BEST BUY PAYMENT 261217', 'Zelle & Theo | Best Buy'), true);
+
+  assert.deepEqual(classifyBankTransaction('SSA TREAS 310 XXSOC SEC 120926 SSA DERICK GLANVILLE', 2368, null), {
+    kind: 'other',
+    category: 'Social Security Payment',
+  });
+  assert.deepEqual(classifyBankTransaction('ATM WITHDRAWAL AUTHORIZED ON 12/15 1342 E Main St NY', null, -600), {
+    kind: 'spending',
+    category: 'ATM Withdrawal',
+  });
+  assert.deepEqual(classifyBankTransaction('HOMEGOODS #204 MOHEGAN LAKE NY', null, -70.43), {
+    kind: 'spending',
+    category: 'Shopping and home',
+  });
+  assert.deepEqual(classifyBankTransaction('GOLDEN HOUSE RESTA JEFFERSON VAL NY', null, -85.3), {
+    kind: 'spending',
+    category: 'Dining',
+  });
+  assert.deepEqual(classifyBankTransaction('DECICCO FAMILY MARKETS JEFFERSON VAL NY', null, -8.89), {
+    kind: 'spending',
+    category: 'Groceries',
+  });
+  assert.deepEqual(classifyBankTransaction('PURCHASE NYP MYCHART NEW YORK NY', null, -75), {
+    kind: 'spending',
+    category: 'Medical',
+  });
+  assert.deepEqual(classifyBankTransaction('RECURRING PAYMENT NYTIMES DISC* NY', null, -4.07), {
+    kind: 'spending',
+    category: 'Subscription',
+  });
+  assert.deepEqual(classifyBankTransaction('Sunrun PURCHASE Derick Glanville', null, -153.19), {
+    kind: 'spending',
+    category: 'Utilities and subscriptions',
+  });
+  assert.deepEqual(classifyBankTransaction('BEST BUY PAYMENT 261217 DERICK GLANVILLE', null, -150), {
+    kind: 'debt',
+    category: 'Credit-card and loan payments',
+  });
 });
 
 test('summarizeCreditCardProgress computes balance totals, previous-month change, and Admin Diff', () => {
