@@ -58,6 +58,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [scanningAnomalies, setScanningAnomalies] = useState(false);
   const [anomalyReport, setAnomalyReport] = useState<SpendingAnomalyReport | null>(null);
   const [anomalyFilter, setAnomalyFilter] = useState<'all' | SpendingAnomalyKind>('all');
+  const [showBalanceAnomalies, setShowBalanceAnomalies] = useState(false);
   const [lastImport, setLastImport] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [importingKind, setImportingKind] = useState<'xlsx' | 'csv' | null>(null);
@@ -713,6 +714,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const handleScanAnomalies = async () => {
     setScanningAnomalies(true);
     setAnomalyFilter('all');
+    setShowBalanceAnomalies(false);
     try {
       let baselineTx = transactions;
       if (scope === 'month') {
@@ -1923,10 +1925,24 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         allowPopout
       >
         {anomalyReport && (() => {
+          const activeFindings = showBalanceAnomalies
+            ? anomalyReport.findings
+            : anomalyReport.findings.filter((f) => f.kind !== 'anomaly');
+          const activeHighCount = activeFindings.filter((f) => f.severity === 'high').length;
+          const activeTotalCount = activeFindings.length;
           const shown =
             anomalyFilter === 'all'
-              ? anomalyReport.findings
-              : anomalyReport.findings.filter((f) => f.kind === anomalyFilter);
+              ? activeFindings
+              : activeFindings.filter((f) => f.kind === anomalyFilter);
+
+          const filterTabs: Array<{ id: 'all' | SpendingAnomalyKind; label: string }> = [
+            { id: 'all', label: `All Findings (${activeTotalCount})` },
+            { id: 'duplicate', label: `Duplicates (${anomalyReport.counts.duplicate})` },
+            { id: 'unusual_spend', label: `Unusual Spending (${anomalyReport.counts.unusual_spend})` },
+            ...(showBalanceAnomalies
+              ? [{ id: 'anomaly' as const, label: `Overdrafts, bursts, review (${anomalyReport.counts.anomaly})` }]
+              : []),
+          ];
 
           return (
             <div className="space-y-4">
@@ -1942,10 +1958,10 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3">
                   <div className="text-[11px] font-medium text-rose-700 dark:text-rose-300">High Priority</div>
                   <div className="mt-0.5 text-lg font-bold tabular-nums text-rose-700 dark:text-rose-300">
-                    {anomalyReport.counts.high}
+                    {activeHighCount}
                   </div>
                   <div className="text-[10.5px] text-rose-700/80 dark:text-rose-200/80">
-                    {anomalyReport.counts.total} total findings
+                    {activeTotalCount} active findings
                   </div>
                 </div>
                 <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
@@ -1966,13 +1982,59 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                     {formatUSD(anomalyReport.unusualAmount)} flagged
                   </div>
                 </div>
-                <div className="rounded-xl border border-purple-500/35 bg-purple-500/10 p-3">
-                  <div className="text-[11px] font-medium text-purple-700 dark:text-purple-300">Balance &amp; Anomalies</div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums text-purple-700 dark:text-purple-300">
-                    {anomalyReport.counts.anomaly}
+                <div
+                  className={`rounded-xl border p-3 transition ${
+                    showBalanceAnomalies
+                      ? 'border-purple-500/35 bg-purple-500/10'
+                      : 'border-[#dcd8ce] bg-[#f6f4ef]/70 opacity-85 dark:border-slate-700/80 dark:bg-slate-800/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div
+                      className={`text-[11px] font-medium ${
+                        showBalanceAnomalies
+                          ? 'text-purple-700 dark:text-purple-300'
+                          : 'text-[#5c5953] dark:text-slate-400'
+                      }`}
+                    >
+                      Balance &amp; Anomalies
+                    </div>
+                    {anomalyReport.counts.anomaly > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (showBalanceAnomalies) {
+                            setShowBalanceAnomalies(false);
+                            if (anomalyFilter === 'anomaly') setAnomalyFilter('all');
+                          } else {
+                            setShowBalanceAnomalies(true);
+                          }
+                        }}
+                        className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                          showBalanceAnomalies
+                            ? 'border-purple-400/50 bg-purple-500/15 text-purple-800 hover:bg-purple-500/25 dark:text-purple-200'
+                            : 'border-purple-500/50 bg-purple-500/15 text-purple-700 hover:bg-purple-500/25 dark:text-purple-300'
+                        }`}
+                      >
+                        {showBalanceAnomalies ? 'Suppress' : 'Restore'}
+                      </button>
+                    )}
                   </div>
-                  <div className="text-[10.5px] text-purple-700/80 dark:text-purple-200/80">
-                    Overdrafts, bursts, review
+                  <div
+                    className={`mt-0.5 text-lg font-bold tabular-nums ${
+                      showBalanceAnomalies
+                        ? 'text-purple-700 dark:text-purple-300'
+                        : 'text-[#5c5953] dark:text-slate-400'
+                    }`}
+                  >
+                    {showBalanceAnomalies ? anomalyReport.counts.anomaly : 0}
+                  </div>
+                  <div className="text-[10.5px] text-[#6b675e] dark:text-slate-400">
+                    {showBalanceAnomalies
+                      ? 'Overdrafts, bursts, review'
+                      : anomalyReport.counts.anomaly > 0
+                      ? `${anomalyReport.counts.anomaly} suppressed (Overdrafts, bursts, review)`
+                      : 'Overdrafts, bursts, review'}
                   </div>
                 </div>
               </div>
@@ -1980,12 +2042,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               {/* Filter Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5">
-                  {([
-                    { id: 'all', label: `All Findings (${anomalyReport.counts.total})` },
-                    { id: 'duplicate', label: `Duplicates (${anomalyReport.counts.duplicate})` },
-                    { id: 'unusual_spend', label: `Unusual Spending (${anomalyReport.counts.unusual_spend})` },
-                    { id: 'anomaly', label: `Anomalies & Balance (${anomalyReport.counts.anomaly})` },
-                  ] as const).map((tab) => (
+                  {filterTabs.map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
@@ -2000,6 +2057,24 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                     </button>
                   ))}
                 </div>
+                {anomalyReport.counts.anomaly > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (showBalanceAnomalies) {
+                        setShowBalanceAnomalies(false);
+                        if (anomalyFilter === 'anomaly') setAnomalyFilter('all');
+                      } else {
+                        setShowBalanceAnomalies(true);
+                      }
+                    }}
+                    className="rounded-xl border border-purple-500/40 bg-purple-500/10 px-3 py-1.5 text-xs font-semibold text-purple-800 hover:bg-purple-500/20 dark:text-purple-200"
+                  >
+                    {showBalanceAnomalies
+                      ? 'Suppress Overdrafts, bursts, review'
+                      : `Restore Overdrafts, bursts, review (${anomalyReport.counts.anomaly})`}
+                  </button>
+                )}
               </div>
 
               {/* Findings List */}
