@@ -1,4 +1,4 @@
-const CACHE_NAME = 'budget-notifications-shell-v15';
+const CACHE_NAME = 'budget-notifications-shell-v16';
 const STATIC_ICON_ASSETS = ['./manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

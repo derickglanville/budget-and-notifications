@@ -6,9 +6,11 @@ import {
   ChevronDown,
   ChevronRight,
   CreditCard,
+  Info,
   Sliders,
   Target,
   TrendingDown,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { fetchAdminArchives, fetchAllAdminMonths } from '../../services/api.ts';
@@ -26,6 +28,8 @@ import {
   getBillIdentityKey,
   resolveEndLabelPositions,
   type PayoffStrategyMode,
+  type TwoYearBillAllocation,
+  type TwoYearPayoffPlanResult,
 } from '../../utils/billMath.ts';
 import { formatDateNY, formatDateTimeNY, formatMonthLabel, getTodayNY } from '../../utils/dates.ts';
 import { formatPercent, formatUSD, round2, toNum } from '../../utils/money.ts';
@@ -1022,6 +1026,27 @@ export const BalanceAnalyticsModal: React.FC<{
   // Simulation state
   const [simPayments, setSimPayments] = useState<Record<string, number>>({});
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
+  const [decisionTip, setDecisionTip] = useState<{
+    allocation: TwoYearBillAllocation;
+    plan: TwoYearPayoffPlanResult;
+    rect: { left: number; right: number; top: number; bottom: number };
+  } | null>(null);
+
+  useEffect(() => {
+    setDecisionTip(null);
+  }, [open, tab, strategyMode, strategyHorizon, rollFreedMinimums, excludeLowAprLoans, extraBudgetInput]);
+
+  useEffect(() => {
+    if (!decisionTip) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setDecisionTip(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [decisionTip]);
 
   useEffect(() => {
     setTab(initialTab);
@@ -2473,8 +2498,26 @@ export const BalanceAnalyticsModal: React.FC<{
                           {a.interestSaved24 > 0 ? formatUSD(a.interestSaved24) : '—'}
                         </td>
                         <td className="p-2.5">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const r = e.currentTarget.getBoundingClientRect();
+                              setDecisionTip((prev) =>
+                                prev?.allocation.id === a.id
+                                  ? null
+                                  : {
+                                      allocation: a,
+                                      plan,
+                                      rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+                                    }
+                              );
+                            }}
+                            title="Click for detailed explanation"
+                            aria-expanded={decisionTip?.allocation.id === a.id}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold transition hover:brightness-110 ${
+                              decisionTip?.allocation.id === a.id ? 'ring-2 ring-white/50' : ''
+                            } ${
                               a.verdict === 'Quick Win (<= 3 mo)'
                                 ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300'
                                 : a.verdict === '2-Yr Payoff Target' || a.verdict === '1-Yr Payoff Target'
@@ -2484,8 +2527,9 @@ export const BalanceAnalyticsModal: React.FC<{
                                 : 'bg-slate-500/15 text-[#5c5953] dark:text-slate-400'
                             }`}
                           >
-                            {a.verdict}
-                          </span>
+                            <span>{a.verdict}</span>
+                            <Info className="h-3 w-3 shrink-0 opacity-80" />
+                          </button>
                         </td>
                       </tr>
                       );
@@ -2938,6 +2982,158 @@ export const BalanceAnalyticsModal: React.FC<{
           </div>
         )}
       </div>
+
+      {decisionTip && (() => {
+        const { allocation: a, plan, rect } = decisionTip;
+        const winW = typeof window !== 'undefined' ? window.innerWidth : 1200;
+        const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const tipW = Math.min(390, winW - 24);
+        const left = Math.max(12, Math.min(rect.right - tipW, winW - tipW - 12));
+        const showAbove = rect.bottom + 330 > winH && rect.top > 280;
+        const top = showAbove ? Math.max(12, rect.top - 10) : Math.min(winH - 24, rect.bottom + 8);
+        const strategyName =
+          plan.strategy === 'avalanche'
+            ? 'Highest APR First (Avalanche)'
+            : plan.strategy === 'snowball'
+            ? 'Smallest Balance First (Snowball)'
+            : 'Hybrid (<= $1k Wins First, Then APR)';
+        const rankReason =
+          plan.strategy === 'avalanche'
+            ? `Ranked #${a.priorityRank} because its ${a.apr.toFixed(2)}% APR generates ~${formatUSD(a.monthlyInterest)}/mo in interest; tackling higher-APR balances first eliminates the most interest per extra dollar.`
+            : plan.strategy === 'snowball'
+            ? `Ranked #${a.priorityRank} by balance size (${formatUSD(a.startingBalance)}), freeing up ${formatUSD(a.minimumDue)}/mo in minimum payments sooner to accelerate remaining bills.`
+            : `Ranked #${a.priorityRank} under Hybrid order: balances <= $1,000 go first (${
+                a.startingBalance <= 1000
+                  ? 'this bill qualifies as a <= $1,000 quick win'
+                  : 'over $1,000, so ordered by highest APR after quick wins'
+              }), then remaining bills sort highest APR first.`;
+        const monthText = a.payoffMonth ? formatMonthLabel(a.payoffMonth) : '';
+        const verdictReason =
+          a.verdict === 'Quick Win (<= 3 mo)'
+            ? `Clears to $0 in Month ${a.payoffMonths} (${monthText}) — within 3 months — permanently unlocking +${formatUSD(a.freedMinimumCash)}/mo${plan.rollFreedMinimums ? ' to roll onto the next target bill' : ''}. ${
+                a.soloMinPayoffMonths !== null && a.soloMinPayoffMonths <= 3
+                  ? `Its ${formatUSD(a.minimumDue)}/mo minimum alone finishes it in ${a.soloMinPayoffMonths} mo.`
+                  : `Strategy focus finishes it in ${a.payoffMonths} mo instead of ${
+                      a.soloMinPayoffMonths ?? `>${plan.horizonMonths}`
+                    } mo on minimums alone.`
+              }`
+            : a.verdict === '2-Yr Payoff Target' || a.verdict === '1-Yr Payoff Target'
+            ? `Reaches $0 in Month ${a.payoffMonths} (${monthText}), within your ${plan.horizonMonths}-month horizon. ${
+                a.priorityRank === 1
+                  ? `Your ${formatUSD(plan.extraMonthlyBudget)}/mo extra cash targets this bill immediately.`
+                  : `Ranks #1–#${a.priorityRank - 1} clear first and cascade freed minimums${
+                      plan.rollFreedMinimums ? '' : ' (rollover paused)'
+                    } + your ${formatUSD(plan.extraMonthlyBudget)}/mo extra here.`
+              } Compared to minimums only (${
+                a.soloMinPayoffMonths ? `${a.soloMinPayoffMonths} mo solo` : `still carries a balance after ${plan.horizonMonths} mo`
+              }), this saves ${formatUSD(a.interestSaved24)} in interest and frees +${formatUSD(a.freedMinimumCash)}/mo.`
+            : a.verdict === 'Partial Paydown'
+            ? `Receives leftover rollover cash after earlier targets clear, dropping its Month-${plan.horizonMonths} balance to ${formatUSD(a.endingBalance24)} and saving ${formatUSD(a.interestSaved24)} vs minimums only, though full payoff within ${plan.horizonMonths} months requires more surplus.`
+            : `Stays at its ${formatUSD(a.minimumDue)}/mo minimum during this ${plan.horizonMonths}-month window while Ranks #1–#${Math.max(1, a.priorityRank - 1)} use your ${formatUSD(plan.extraMonthlyBudget)}/mo extra cash first; projected Month-${plan.horizonMonths} balance on minimums is ${formatUSD(a.endingBalance24)}.`;
+        const actionNote =
+          a.priorityRank === 1
+            ? `Active Priority #1 Now: Pay ${formatUSD(a.minimumDue + plan.extraMonthlyBudget)}/mo (${formatUSD(a.minimumDue)} min + ${formatUSD(plan.extraMonthlyBudget)} extra). Alone, a ${plan.horizonMonths}-mo payoff takes ${formatUSD(a.required24MoAlone)}/mo (${
+                a.extra24MoOverMin > 0.01 ? `+${formatUSD(a.extra24MoOverMin)}/mo above min` : 'min suffices'
+              }).`
+            : a.paidOffIn24Months
+            ? `Pay Minimum (${formatUSD(a.minimumDue)}/mo) Now: Hold until Ranks #1–#${a.priorityRank - 1} hit $0, then cascade freed cash + ${formatUSD(plan.extraMonthlyBudget)}/mo here to finish in Mo ${a.payoffMonths} (${monthText}). Standalone ${plan.horizonMonths}-mo target: ${formatUSD(a.required24MoAlone)}/mo (${
+                a.extra24MoOverMin > 0.01 ? `+${formatUSD(a.extra24MoOverMin)}/mo over min` : 'min suffices'
+              }).`
+            : `Keep at Minimum (${formatUSD(a.minimumDue)}/mo): Focus surplus on higher-ranked targets first. Clearing this alone in ${plan.horizonMonths} months would take ${formatUSD(a.required24MoAlone)}/mo (+${formatUSD(a.extra24MoOverMin)}/mo over min).`;
+        const badgeClass =
+          a.verdict === 'Quick Win (<= 3 mo)'
+            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+            : a.verdict === '2-Yr Payoff Target' || a.verdict === '1-Yr Payoff Target'
+            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+            : a.verdict === 'Partial Paydown'
+            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+            : 'bg-slate-500/20 text-slate-300 border-slate-500/40';
+
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-[115]"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDecisionTip(null);
+              }}
+            />
+            <div
+              role="dialog"
+              aria-label={`Decision explanation for ${a.name}`}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                left,
+                top,
+                width: tipW,
+                transform: showAbove ? 'translateY(-100%)' : undefined,
+              }}
+              className="fixed z-[120] rounded-xl border border-slate-600/80 bg-[#0f172a] p-3.5 text-xs text-slate-200 shadow-2xl"
+            >
+              <div className="mb-2.5 flex items-start justify-between gap-2 border-b border-slate-700/80 pb-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px] font-bold text-slate-400">#{a.priorityRank}</span>
+                    <span className="text-sm font-bold text-white">{a.name}</span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}>
+                      {a.verdict}
+                    </span>
+                    <span className="text-[10px] text-slate-400">{strategyName}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDecisionTip(null)}
+                  aria-label="Close decision explanation"
+                  className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mb-2.5 grid grid-cols-2 gap-1.5 rounded-lg border border-slate-700/70 bg-slate-900/80 p-2 text-[11px] tabular-nums">
+                <div>
+                  <span className="text-slate-400">Balance: </span>
+                  <span className="font-semibold text-white">{formatUSD(a.startingBalance)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400">APR / Int: </span>
+                  <span className="font-semibold text-amber-300">
+                    {a.apr > 0 ? `${a.apr.toFixed(2)}%` : '0%'} ({formatUSD(a.monthlyInterest)}/mo)
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400">Min Due: </span>
+                  <span className="font-semibold text-white">{formatUSD(a.minimumDue)}/mo</span>
+                </div>
+                <div>
+                  <span className="text-slate-400">Solo Pace: </span>
+                  <span className="font-semibold text-slate-200">
+                    {a.soloMinPayoffMonths ? `${a.soloMinPayoffMonths} mo (min only)` : `>${plan.horizonMonths} mo`}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-[11px] leading-relaxed">
+                <div>
+                  <div className="font-bold text-cyan-300">Why Rank #{a.priorityRank}</div>
+                  <p className="text-slate-300">{rankReason}</p>
+                </div>
+                <div>
+                  <div className="font-bold text-emerald-300">Why &ldquo;{a.verdict}&rdquo;</div>
+                  <p className="text-slate-300">{verdictReason}</p>
+                </div>
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 p-2">
+                  <div className="font-bold text-emerald-300">Action Plan</div>
+                  <p className="text-emerald-100/90">{actionNote}</p>
+                </div>
+              </div>
+            </div>
+          </>
+        );
+      })()}
     </Modal>
   );
 };
