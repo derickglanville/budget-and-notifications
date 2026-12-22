@@ -466,6 +466,7 @@ export const HospitalPlanModal: React.FC<{ open: boolean; onClose: () => void }>
       .reduce((s, r) => s + toNum(r.amount), 0)
   );
   const remaining = round2(Math.max(0, toNum(hosp.openingBalance) - totalPayments));
+  const sortedRecords = [...(hosp.records || [])].sort((a, b) => compareISODesc(a.date, b.date));
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -531,7 +532,7 @@ export const HospitalPlanModal: React.FC<{ open: boolean; onClose: () => void }>
           <table className="spreadsheet-table text-left text-xs">
             <thead className="bg-[#edeae2] dark:bg-slate-800">
               <tr>
-                <th className="p-2.5">Date</th>
+                <th className="p-2.5" title="Sorted newest date first">Date ▾</th>
                 <th className="p-2.5">Type</th>
                 <th className="p-2.5">Method</th>
                 <th className="p-2.5 text-right">Amount</th>
@@ -539,7 +540,7 @@ export const HospitalPlanModal: React.FC<{ open: boolean; onClose: () => void }>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#e3dfd4] dark:divide-slate-800 tabular-nums">
-              {hosp.records.map((r) => (
+              {sortedRecords.map((r) => (
                 <tr key={r.id}>
                   <td className="whitespace-nowrap p-2.5">{formatDateNY(r.date)}</td>
                   <td className="p-2.5 capitalize">{r.type}</td>
