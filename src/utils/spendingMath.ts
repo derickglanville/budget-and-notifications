@@ -396,3 +396,316 @@ export function findNewHospitalPaymentsFromTransactions(
 
   return { newRecords, latestMatchedTx };
 }
+
+export type SpendingAnomalyKind = 'duplicate' | 'unusual_spend' | 'anomaly';
+export type SpendingAnomalySeverity = 'high' | 'medium' | 'watch';
+
+export interface SpendingAnomalyFinding {
+  id: string;
+  kind: SpendingAnomalyKind;
+  subType:
+    | 'Duplicate Charge'
+    | 'Merchant Spike'
+    | 'Large Outlier'
+    | 'Negative Balance'
+    | 'Fee / Charge'
+    | 'Frequency Burst'
+    | 'Uncategorized High Spend';
+  severity: SpendingAnomalySeverity;
+  tx: BankTransaction;
+  relatedTx?: BankTransaction;
+  category: string;
+  amount: number;
+  merchantKey: string;
+  reason: string;
+  filterTerm: string;
+}
+
+export interface SpendingAnomalyReport {
+  scannedCount: number;
+  baselineCount: number;
+  findings: SpendingAnomalyFinding[];
+  counts: {
+    total: number;
+    high: number;
+    medium: number;
+    watch: number;
+    duplicate: number;
+    unusual_spend: number;
+    anomaly: number;
+  };
+  duplicateAmount: number;
+  unusualAmount: number;
+}
+
+export function normalizeMerchantKey(description: string): string {
+  let s = String(description || '').toUpperCase().trim();
+  s = s
+    .replace(/^(?:RECURRING PAYMENT |PURCHASE |ATM WITHDRAWAL )?AUTHORIZED ON \d{1,2}\/\d{1,2}\s+/i, '')
+    .replace(/^PURCHASE\s+/i, '')
+    .replace(/\s+CARD\s*\d{3,4}.*$/i, '')
+    .replace(/\s+[PS]\d{10,}.*$/i, '')
+    .replace(/\s+REF\s*#[A-Z0-9]+.*$/i, '')
+    .replace(/\s+#\s*\d+\b/g, '')
+    .replace(/\s+\d{6}\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const tokens = s.split(' ').filter(Boolean);
+  return tokens.slice(0, 3).join(' ');
+}
+
+function medianOf(nums: number[]): number {
+  if (nums.length === 0) return 0;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : round2((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+/**
+ * Scans Wells Fargo transactions for potential duplicates, unusual spending spikes/outliers,
+ * negative running balances, bank fees, frequency bursts, and high-dollar uncategorized items.
+ */
+export function analyzeSpendingAnomalies(
+  targetTransactions: BankTransaction[],
+  baselineTransactions: BankTransaction[] = targetTransactions,
+  overrides: Record<string, string> = {}
+): SpendingAnomalyReport {
+  const baselinePool = baselineTransactions.length > 0 ? baselineTransactions : targetTransactions;
+  const findings: SpendingAnomalyFinding[] = [];
+  const seenKeys = new Set<string>();
+
+  const addFinding = (f: SpendingAnomalyFinding) => {
+    if (seenKeys.has(f.id)) return;
+    seenKeys.add(f.id);
+    findings.push(f);
+  };
+
+  // Build baseline medians per merchant & overall direct-spending median
+  const merchantAmounts = new Map<string, number[]>();
+  const allDirectAmounts: number[] = [];
+  for (const tx of baselinePool) {
+    const cat = getEffectiveCategory(tx, overrides);
+    const kind = getEffectiveKind(tx, cat);
+    const amt = tx.deduct !== null && tx.deduct !== undefined && toNum(tx.deduct) < 0 ? round2(Math.abs(toNum(tx.deduct))) : 0;
+    if (kind === 'spending' && amt > 0) {
+      allDirectAmounts.push(amt);
+      const mk = normalizeMerchantKey(tx.description);
+      if (mk) {
+        const arr = merchantAmounts.get(mk) || [];
+        arr.push(amt);
+        merchantAmounts.set(mk, arr);
+      }
+    }
+  }
+  const overallMedian = medianOf(allDirectAmounts);
+  const largeOutlierThreshold = Math.max(300, round2(overallMedian * 4));
+
+  const targetSorted = [...targetTransactions].sort((a, b) => compareISODesc(a.date, b.date));
+
+  // 1. Potential duplicates (exact amount & same merchant within 0..3 days for non-transfer outflows)
+  const nonTransferOutflows = targetSorted.filter((tx) => {
+    const cat = getEffectiveCategory(tx, overrides);
+    const kind = getEffectiveKind(tx, cat);
+    return (kind === 'spending' || kind === 'debt') && toNum(tx.deduct) < 0;
+  });
+
+  const duplicatePairs = new Set<string>();
+  for (let i = 0; i < nonTransferOutflows.length; i++) {
+    const a = nonTransferOutflows[i];
+    const amtA = round2(Math.abs(toNum(a.deduct)));
+    const mkA = normalizeMerchantKey(a.description);
+    if (!mkA || amtA <= 0) continue;
+
+    for (let j = i + 1; j < nonTransferOutflows.length; j++) {
+      const b = nonTransferOutflows[j];
+      const dayGap = Math.abs(diffDaysISO(a.date, b.date));
+      if (dayGap > 3) continue;
+      const amtB = round2(Math.abs(toNum(b.deduct)));
+      if (Math.abs(amtA - amtB) > 0.01) continue;
+      const mkB = normalizeMerchantKey(b.description);
+      if (mkA !== mkB) continue;
+
+      const pairKey = [a.id, b.id].sort().join('|');
+      if (duplicatePairs.has(pairKey)) continue;
+      duplicatePairs.add(pairKey);
+
+      const cat = getEffectiveCategory(a, overrides);
+      addFinding({
+        id: `dup-${pairKey}`,
+        kind: 'duplicate',
+        subType: 'Duplicate Charge',
+        severity: dayGap === 0 ? 'high' : 'medium',
+        tx: a,
+        relatedTx: b,
+        category: cat,
+        amount: amtA,
+        merchantKey: mkA,
+        reason:
+          dayGap === 0
+            ? `Same-day matching charge of $${amtA.toFixed(2)} at ${mkA} on ${a.date}.`
+            : `Matching charge of $${amtA.toFixed(2)} at ${mkA} within ${dayGap} day${dayGap === 1 ? '' : 's'} (${b.date} and ${a.date}).`,
+        filterTerm: mkA,
+      });
+    }
+  }
+
+  // 2. Frequency bursts (4+ spending charges at same merchant in any 7-day window)
+  const byMerchantTarget = new Map<string, BankTransaction[]>();
+  for (const tx of nonTransferOutflows) {
+    const cat = getEffectiveCategory(tx, overrides);
+    if (getEffectiveKind(tx, cat) !== 'spending') continue;
+    const mk = normalizeMerchantKey(tx.description);
+    if (!mk) continue;
+    const list = byMerchantTarget.get(mk) || [];
+    list.push(tx);
+    byMerchantTarget.set(mk, list);
+  }
+  for (const [mk, list] of byMerchantTarget.entries()) {
+    if (list.length < 4) continue;
+    const asc = [...list].sort((a, b) => a.date.localeCompare(b.date));
+    for (let i = 0; i < asc.length; i++) {
+      const windowEnd = asc[i];
+      const in7Days = asc.filter((item) => {
+        const d = diffDaysISO(item.date, windowEnd.date);
+        return d >= 0 && d <= 7;
+      });
+      if (in7Days.length >= 4) {
+        const total = round2(in7Days.reduce((s, item) => s + Math.abs(toNum(item.deduct)), 0));
+        addFinding({
+          id: `freq-${windowEnd.id}`,
+          kind: 'anomaly',
+          subType: 'Frequency Burst',
+          severity: 'medium',
+          tx: windowEnd,
+          category: getEffectiveCategory(windowEnd, overrides),
+          amount: total,
+          merchantKey: mk,
+          reason: `${in7Days.length} charges totaling $${total.toFixed(2)} at ${mk} within 7 days ending ${windowEnd.date}.`,
+          filterTerm: mk,
+        });
+        break;
+      }
+    }
+  }
+
+  // 3. Per-transaction spikes, large outliers, negative balances, bank fees, and high uncategorized spend
+  const feePattern = /\b(OVERDRAFT|NSF|RETURN(?:ED)?\s+ITEM|LATE\s+FEE|FINANCE\s+CHARGE|SERVICE\s+FEE|MAINTENANCE\s+FEE|PENALTY|FOREIGN\s+TRANS(?:ACTION)?\s+FEE)\b/i;
+
+  for (const tx of targetSorted) {
+    const cat = getEffectiveCategory(tx, overrides);
+    const kind = getEffectiveKind(tx, cat);
+    const amt = tx.deduct !== null && tx.deduct !== undefined && toNum(tx.deduct) < 0 ? round2(Math.abs(toNum(tx.deduct))) : 0;
+    const mk = normalizeMerchantKey(tx.description) || cat;
+
+    if (tx.balance !== null && tx.balance !== undefined && toNum(tx.balance) < 0) {
+      addFinding({
+        id: `negbal-${tx.id}`,
+        kind: 'anomaly',
+        subType: 'Negative Balance',
+        severity: 'high',
+        tx,
+        category: cat,
+        amount: amt || toNum(tx.deposit),
+        merchantKey: mk,
+        reason: `Running checking balance went negative (${tx.balance < 0 ? '-' : ''}$${Math.abs(toNum(tx.balance)).toFixed(2)}) after this transaction.`,
+        filterTerm: mk,
+      });
+    }
+
+    if (amt > 0 && feePattern.test(tx.description || '')) {
+      addFinding({
+        id: `fee-${tx.id}`,
+        kind: 'anomaly',
+        subType: 'Fee / Charge',
+        severity: 'high',
+        tx,
+        category: cat,
+        amount: amt,
+        merchantKey: mk,
+        reason: `Potential bank fee or penalty charge ($${amt.toFixed(2)}).`,
+        filterTerm: mk,
+      });
+    }
+
+    if (kind === 'spending' && amt > 0) {
+      const history = merchantAmounts.get(mk) || [];
+      const merchantMedian = history.length >= 2 ? medianOf(history) : 0;
+      const isSpike = merchantMedian > 0 && amt >= Math.max(merchantMedian * 2.2, merchantMedian + 50);
+
+      if (isSpike) {
+        const ratio = round2(amt / merchantMedian);
+        addFinding({
+          id: `spike-${tx.id}`,
+          kind: 'unusual_spend',
+          subType: 'Merchant Spike',
+          severity: ratio >= 3 || amt - merchantMedian >= 200 ? 'high' : 'medium',
+          tx,
+          category: cat,
+          amount: amt,
+          merchantKey: mk,
+          reason: `$${amt.toFixed(2)} is ${ratio.toFixed(1)}× your usual $${merchantMedian.toFixed(2)} median at ${mk} (${history.length} past charges).`,
+          filterTerm: mk,
+        });
+      } else if (amt >= largeOutlierThreshold) {
+        addFinding({
+          id: `outlier-${tx.id}`,
+          kind: 'unusual_spend',
+          subType: 'Large Outlier',
+          severity: amt >= 750 ? 'high' : 'medium',
+          tx,
+          category: cat,
+          amount: amt,
+          merchantKey: mk,
+          reason: `$${amt.toFixed(2)} direct spending is well above your $${overallMedian.toFixed(2)} typical purchase median.`,
+          filterTerm: mk,
+        });
+      }
+
+      if (cat === 'Other / review' && amt >= 100) {
+        addFinding({
+          id: `uncat-${tx.id}`,
+          kind: 'anomaly',
+          subType: 'Uncategorized High Spend',
+          severity: 'watch',
+          tx,
+          category: cat,
+          amount: amt,
+          merchantKey: mk,
+          reason: `$${amt.toFixed(2)} is still in "Other / review" — assign a specific category so totals stay accurate.`,
+          filterTerm: mk,
+        });
+      }
+    }
+  }
+
+  const severityRank: Record<SpendingAnomalySeverity, number> = { high: 0, medium: 1, watch: 2 };
+  findings.sort(
+    (a, b) =>
+      severityRank[a.severity] - severityRank[b.severity] ||
+      compareISODesc(a.tx.date, b.tx.date) ||
+      b.amount - a.amount
+  );
+
+  const counts = {
+    total: findings.length,
+    high: findings.filter((f) => f.severity === 'high').length,
+    medium: findings.filter((f) => f.severity === 'medium').length,
+    watch: findings.filter((f) => f.severity === 'watch').length,
+    duplicate: findings.filter((f) => f.kind === 'duplicate').length,
+    unusual_spend: findings.filter((f) => f.kind === 'unusual_spend').length,
+    anomaly: findings.filter((f) => f.kind === 'anomaly').length,
+  };
+
+  return {
+    scannedCount: targetTransactions.length,
+    baselineCount: baselinePool.length,
+    findings,
+    counts,
+    duplicateAmount: round2(
+      findings.filter((f) => f.kind === 'duplicate').reduce((s, f) => s + f.amount, 0)
+    ),
+    unusualAmount: round2(
+      findings.filter((f) => f.kind === 'unusual_spend').reduce((s, f) => s + f.amount, 0)
+    ),
+  };
+}

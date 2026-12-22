@@ -35,6 +35,7 @@ import {
   percentToGallons,
 } from '../src/utils/oilMath.ts';
 import {
+  analyzeSpendingAnomalies,
   classifyBankTransaction,
   findNewHospitalPaymentsFromTransactions,
   matchesCompoundSearch,
@@ -531,6 +532,24 @@ test('Spending classification excludes debt & transfers from direct spending and
   assert.equal(wfSync.newRecords[0].date, '2026-12-22');
   assert.equal(wfSync.newRecords[0].amount, 77);
   assert.equal(wfSync.latestMatchedTx?.id, 'tx-dec');
+
+  const baseline = [
+    { id: 'b1', date: '2026-10-05', description: 'PURCHASE AUTHORIZED ON 10/04 HOMESENSE #0018 MOHEGAN LAKE NY', deposit: null, deduct: -22, balance: 900, category: 'Shopping and home', kind: 'spending' },
+    { id: 'b2', date: '2026-11-05', description: 'PURCHASE AUTHORIZED ON 11/04 HOMESENSE #0018 MOHEGAN LAKE NY', deposit: null, deduct: -24, balance: 850, category: 'Shopping and home', kind: 'spending' },
+    { id: 'b3', date: '2026-11-12', description: 'PURCHASE AUTHORIZED ON 11/11 SHOPRITE MOHEGAN LAKE NY', deposit: null, deduct: -30, balance: 800, category: 'Groceries', kind: 'spending' },
+  ];
+  const target = [
+    { id: 't-dup-1', date: '2026-12-20', description: 'PURCHASE AUTHORIZED ON 12/19 MCDONALD S MOHEGAN NY', deposit: null, deduct: -18.39, balance: 400, category: 'Dining', kind: 'spending' },
+    { id: 't-dup-2', date: '2026-12-20', description: 'PURCHASE AUTHORIZED ON 12/20 MCDONALD S MOHEGAN NY', deposit: null, deduct: -18.39, balance: 381.61, category: 'Dining', kind: 'spending' },
+    { id: 't-spike', date: '2026-12-21', description: 'PURCHASE AUTHORIZED ON 12/21 HOMESENSE #0018 MOHEGAN LAKE NY', deposit: null, deduct: -373.89, balance: 133.27, category: 'Shopping and home', kind: 'spending' },
+    { id: 't-neg', date: '2026-12-21', description: 'CAPITAL ONE ONLINE PMT DERICK GLANVILLE', deposit: null, deduct: -160, balance: -126.73, category: 'Credit-card and loan payments', kind: 'debt' },
+    { id: 't-uncat', date: '2026-12-22', description: 'SOME UNKNOWN MERCHANT NY', deposit: null, deduct: -145, balance: 200, category: 'Other / review', kind: 'spending' },
+  ];
+  const report = analyzeSpendingAnomalies(target, [...baseline, ...target], {});
+  assert.equal(report.counts.duplicate >= 1, true);
+  assert.equal(report.findings.some((f) => f.subType === 'Merchant Spike' && f.tx.id === 't-spike'), true);
+  assert.equal(report.findings.some((f) => f.subType === 'Negative Balance' && f.tx.id === 't-neg'), true);
+  assert.equal(report.findings.some((f) => f.subType === 'Uncategorized High Spend' && f.tx.id === 't-uncat'), true);
 });
 
 test('summarizeCreditCardProgress computes balance totals, previous-month change, and Admin Diff', () => {

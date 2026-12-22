@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   Trash2,
   Upload,
   X,
@@ -32,12 +33,15 @@ import { DEFAULT_ADMIN_MBF } from '../../utils/billMath.ts';
 import { addMonthsYM, formatDateNY, formatDateTimeNY, formatMonthLabel } from '../../utils/dates.ts';
 import { escapeCSVCell, formatUSD, toNum } from '../../utils/money.ts';
 import {
+  analyzeSpendingAnomalies,
   getEffectiveCategory,
   getEffectiveKind,
   matchesCompoundSearch,
   summarizeCreditCardProgress,
   summarizeIrregularPlan,
   summarizeSpending,
+  type SpendingAnomalyKind,
+  type SpendingAnomalyReport,
 } from '../../utils/spendingMath.ts';
 import { ConfirmDialog } from '../layout/ConfirmDialog.tsx';
 import { Modal } from '../layout/Modal.tsx';
@@ -51,6 +55,9 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [planItems, setPlanItems] = useState<SpendingPlanItem[]>([]);
   const [pendingDeletePlanIdx, setPendingDeletePlanIdx] = useState<number | null>(null);
+  const [scanningAnomalies, setScanningAnomalies] = useState(false);
+  const [anomalyReport, setAnomalyReport] = useState<SpendingAnomalyReport | null>(null);
+  const [anomalyFilter, setAnomalyFilter] = useState<'all' | SpendingAnomalyKind>('all');
   const [lastImport, setLastImport] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [importingKind, setImportingKind] = useState<'xlsx' | 'csv' | null>(null);
@@ -703,6 +710,32 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
     }
   };
 
+  const handleScanAnomalies = async () => {
+    setScanningAnomalies(true);
+    setAnomalyFilter('all');
+    try {
+      let baselineTx = transactions;
+      if (scope === 'month') {
+        const res = await fetchSpendingData(month, '12m').catch(() => null);
+        if (res?.transactions && res.transactions.length > 0) {
+          baselineTx = res.transactions;
+        }
+      }
+      const targetTx = filteredTx.length > 0 ? filteredTx : transactions;
+      const report = analyzeSpendingAnomalies(targetTx, baselineTx, overrides);
+      setAnomalyReport(report);
+      if (report.counts.total === 0) {
+        pushToast({
+          tone: 'success',
+          title: 'Scan complete — no anomalies found',
+          detail: `Scanned ${report.scannedCount} transactions against ${report.baselineCount} baseline rows.`,
+        });
+      }
+    } finally {
+      setScanningAnomalies(false);
+    }
+  };
+
   const handleExportCsv = () => {
     const headers = ['Date', 'Description', 'Deposit', 'Deduct', 'Balance', 'Category', 'Kind'];
     const lines = [
@@ -779,6 +812,21 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              disabled={scanningAnomalies || loading || transactions.length === 0}
+              onClick={handleScanAnomalies}
+              title="Scan Wells Fargo transactions for unusual spending, duplicates, negative balances, and fees"
+              className="touch-target ml-1 inline-flex items-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-500/25 disabled:opacity-50 dark:border-amber-500/40 dark:text-amber-200"
+            >
+              {scanningAnomalies ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-500" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-300" />
+              )}
+              {scanningAnomalies ? 'Scanning...' : 'Scan Anomalies'}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1860,6 +1908,183 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         }
         confirmLabel="Remove Item"
       />
+
+      {/* Unusual Spending, Duplicate & Anomaly Scan Results Modal */}
+      <Modal
+        open={Boolean(anomalyReport)}
+        onClose={() => setAnomalyReport(null)}
+        title={`Wells Fargo Transaction Scan — ${scope === 'month' ? formatMonthLabel(month) : scope === '12m' ? 'Last 12 Months' : 'All History'}`}
+        subtitle={
+          anomalyReport
+            ? `Scanned ${anomalyReport.scannedCount} transactions against ${anomalyReport.baselineCount} historical baseline rows`
+            : undefined
+        }
+        size="xl"
+        allowPopout
+      >
+        {anomalyReport && (() => {
+          const shown =
+            anomalyFilter === 'all'
+              ? anomalyReport.findings
+              : anomalyReport.findings.filter((f) => f.kind === anomalyFilter);
+
+          return (
+            <div className="space-y-4">
+              {/* Summary KPI Cards */}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                <div className="rounded-xl border border-[#dcd8ce] bg-[#f6f4ef] p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                  <div className="text-[11px] font-medium text-[#5c5953] dark:text-slate-400">Scanned Rows</div>
+                  <div className="mt-0.5 text-lg font-bold tabular-nums">{anomalyReport.scannedCount}</div>
+                  <div className="text-[10.5px] text-[#6b675e] dark:text-slate-400">
+                    Baseline: {anomalyReport.baselineCount} rows
+                  </div>
+                </div>
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3">
+                  <div className="text-[11px] font-medium text-rose-700 dark:text-rose-300">High Priority</div>
+                  <div className="mt-0.5 text-lg font-bold tabular-nums text-rose-700 dark:text-rose-300">
+                    {anomalyReport.counts.high}
+                  </div>
+                  <div className="text-[10.5px] text-rose-700/80 dark:text-rose-200/80">
+                    {anomalyReport.counts.total} total findings
+                  </div>
+                </div>
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                  <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">Duplicates</div>
+                  <div className="mt-0.5 text-lg font-bold tabular-nums text-amber-800 dark:text-amber-300">
+                    {anomalyReport.counts.duplicate}
+                  </div>
+                  <div className="text-[10.5px] text-amber-800/80 dark:text-amber-200/80">
+                    {formatUSD(anomalyReport.duplicateAmount)} matched
+                  </div>
+                </div>
+                <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-3">
+                  <div className="text-[11px] font-medium text-sky-700 dark:text-sky-300">Unusual Spend</div>
+                  <div className="mt-0.5 text-lg font-bold tabular-nums text-sky-700 dark:text-sky-300">
+                    {anomalyReport.counts.unusual_spend}
+                  </div>
+                  <div className="text-[10.5px] text-sky-700/80 dark:text-sky-200/80">
+                    {formatUSD(anomalyReport.unusualAmount)} flagged
+                  </div>
+                </div>
+                <div className="rounded-xl border border-purple-500/35 bg-purple-500/10 p-3">
+                  <div className="text-[11px] font-medium text-purple-700 dark:text-purple-300">Balance &amp; Anomalies</div>
+                  <div className="mt-0.5 text-lg font-bold tabular-nums text-purple-700 dark:text-purple-300">
+                    {anomalyReport.counts.anomaly}
+                  </div>
+                  <div className="text-[10.5px] text-purple-700/80 dark:text-purple-200/80">
+                    Overdrafts, bursts, review
+                  </div>
+                </div>
+              </div>
+
+              {/* Filter Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {([
+                    { id: 'all', label: `All Findings (${anomalyReport.counts.total})` },
+                    { id: 'duplicate', label: `Duplicates (${anomalyReport.counts.duplicate})` },
+                    { id: 'unusual_spend', label: `Unusual Spending (${anomalyReport.counts.unusual_spend})` },
+                    { id: 'anomaly', label: `Anomalies & Balance (${anomalyReport.counts.anomaly})` },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setAnomalyFilter(tab.id)}
+                      className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                        anomalyFilter === tab.id
+                          ? 'bg-[#1f7a4c] text-white'
+                          : 'border border-[#dcd8ce] bg-[#efece4] text-[#4a463f] hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Findings List */}
+              {shown.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#dcd8ce] p-8 text-center text-xs text-[#6b675e] dark:border-slate-700 dark:text-slate-400">
+                  No findings in this category for the current scan.
+                </div>
+              ) : (
+                <div className="max-h-[55vh] space-y-2.5 overflow-y-auto pr-1">
+                  {shown.map((f) => {
+                    const sevBadge =
+                      f.severity === 'high'
+                        ? 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : f.severity === 'medium'
+                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                        : 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300';
+                    return (
+                      <div
+                        key={f.id}
+                        className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#e3dfd4] bg-[#faf8f4] p-3 text-xs dark:border-slate-800 dark:bg-slate-900/70"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10.5px] font-bold uppercase ${sevBadge}`}>
+                              {f.severity}
+                            </span>
+                            <span className="rounded-full bg-[#edeae2] px-2 py-0.5 text-[10.5px] font-semibold text-[#3a3834] dark:bg-slate-800 dark:text-slate-200">
+                              {f.subType}
+                            </span>
+                            <span className="font-semibold text-[#5c5953] dark:text-slate-400">
+                              {formatDateNY(f.tx.date)}
+                            </span>
+                            <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-800 dark:text-emerald-300">
+                              {f.category}
+                            </span>
+                          </div>
+                          <div className="truncate font-bold text-[#1a1917] dark:text-slate-100">
+                            {f.tx.description}
+                          </div>
+                          <div className="text-[11px] leading-relaxed text-[#4a463f] dark:text-slate-300">
+                            {f.reason}
+                          </div>
+                          {f.relatedTx && (
+                            <div className="text-[10.5px] text-[#6b675e] dark:text-slate-400">
+                              Matched row: {formatDateNY(f.relatedTx.date)} · {f.relatedTx.description}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 flex-col items-end gap-1.5">
+                          <div className="text-right tabular-nums">
+                            <div className="text-sm font-bold text-rose-600 dark:text-rose-400">
+                              {formatUSD(f.amount)}
+                            </div>
+                            {f.tx.balance !== null && f.tx.balance !== undefined && (
+                              <div
+                                className={`text-[10.5px] font-semibold ${
+                                  toNum(f.tx.balance) < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-[#6b675e] dark:text-slate-400'
+                                }`}
+                              >
+                                Bal: {formatUSD(f.tx.balance)}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearch(f.filterTerm);
+                              setCatFilter('ALL');
+                              setDescFilter('ALL');
+                              setAnomalyReport(null);
+                            }}
+                            className="rounded-lg border border-[#dcd8ce] bg-[#efece4] px-2.5 py-1 text-[11px] font-semibold text-[#1a1917] hover:bg-[#e3dfd4] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            Filter in Grid
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </Modal>
     </Modal>
   );
 };
