@@ -1005,8 +1005,9 @@ export const BalanceAnalyticsModal: React.FC<{
   const [focusedSeriesKey, setFocusedSeriesKey] = useState<string | null>(null);
   const [seriesGroup, setSeriesGroup] = useState<'top8' | 'next8' | 'all'>('top8');
 
-  // 2-Year Payoff Strategy Planner state
+  // 2-Year / 1-Year Payoff Strategy Planner state
   const [strategyMode, setStrategyMode] = useState<PayoffStrategyMode>('avalanche');
+  const [strategyHorizon, setStrategyHorizon] = useState<12 | 24>(24);
   const [extraBudgetInput, setExtraBudgetInput] = useState<number | null>(null);
   const [rollFreedMinimums, setRollFreedMinimums] = useState(true);
   const [excludeLowAprLoans, setExcludeLowAprLoans] = useState(true);
@@ -1253,7 +1254,7 @@ export const BalanceAnalyticsModal: React.FC<{
         <div className="flex flex-wrap gap-2 border-b border-[#e3dfd4] pb-3 dark:border-slate-800">
           {[
             { id: 'progress', label: 'All Bills Balance Progress', icon: <TrendingDown className="h-4 w-4" /> },
-            { id: 'strategy', label: '2-Year Payoff Strategy (Min Others)', icon: <Target className="h-4 w-4" /> },
+            { id: 'strategy', label: `${strategyHorizon === 12 ? '1-Year' : '2-Year'} Payoff Strategy (Min Others)`, icon: <Target className="h-4 w-4" /> },
             { id: 'cards', label: 'Card Finder & Credit Progress', icon: <CreditCard className="h-4 w-4" /> },
             { id: 'simulation', label: 'Balance Simulation', icon: <Sliders className="h-4 w-4" /> },
             { id: 'records', label: `Bill Records & Snapshots (${snapshots.length})`, icon: <BarChart3 className="h-4 w-4" /> },
@@ -2041,7 +2042,9 @@ export const BalanceAnalyticsModal: React.FC<{
             extraMonthlyBudget: extraBudgetInput ?? undefined,
             rollFreedMinimums,
             excludeLowAprLoans,
+            horizonMonths: strategyHorizon,
           });
+          const horizonYearsLabel = strategyHorizon === 12 ? '1 Yr' : '2 Yrs';
           const traj = plan.trajectory;
           const maxDebt = Math.max(100, ...traj.map((t) => Math.max(t.baselineTotalDebt, t.strategyTotalDebt)));
           const sW = 860;
@@ -2090,6 +2093,29 @@ export const BalanceAnalyticsModal: React.FC<{
                       {m.label}
                     </button>
                   ))}
+
+                  <div className="ml-1 flex items-center gap-1 rounded-lg border border-[#dcd8ce] bg-[#faf8f4] p-0.5 dark:border-slate-700 dark:bg-slate-900">
+                    {([
+                      { months: 24 as const, label: '2-Year (24 Mo)' },
+                      { months: 12 as const, label: '1-Year (12 Mo)' },
+                    ]).map((h) => (
+                      <button
+                        key={h.months}
+                        type="button"
+                        onClick={() => {
+                          setStrategyHorizon(h.months);
+                          setHoverStrategyMonth(null);
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                          strategyHorizon === h.months
+                            ? 'bg-sky-600 text-white shadow-xs'
+                            : 'text-[#4a463f] hover:bg-[#e3dfd4] dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {h.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
@@ -2148,7 +2174,7 @@ export const BalanceAnalyticsModal: React.FC<{
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                    Paid Off to $0 in ≤ 2 Yrs
+                    Paid Off to $0 in ≤ {horizonYearsLabel}
                   </div>
                   <div className="text-lg font-bold tabular-nums">
                     {plan.billsPaidOffCount} / {plan.totalTargetBillsCount} Bills
@@ -2166,13 +2192,13 @@ export const BalanceAnalyticsModal: React.FC<{
                     +{formatUSD(plan.freedMonthlyCashAt24)}/mo
                   </div>
                   <div className="text-[10px] text-[#5c5953] dark:text-slate-300">
-                    Unlocked cash flow by Month 24
+                    Unlocked cash flow by Month {strategyHorizon}
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 py-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 dark:text-violet-300">
-                    24-Mo Debt Eliminated
+                    {strategyHorizon}-Mo Debt Eliminated
                   </div>
                   <div className="text-lg font-bold tabular-nums">
                     {formatUSD(plan.debtEliminated24)}
@@ -2184,7 +2210,7 @@ export const BalanceAnalyticsModal: React.FC<{
 
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
-                    24-Mo Interest Saved
+                    {strategyHorizon}-Mo Interest Saved
                   </div>
                   <div className="text-lg font-bold tabular-nums text-amber-700 dark:text-amber-300">
                     {formatUSD(plan.interestSaved24)}
@@ -2289,7 +2315,7 @@ export const BalanceAnalyticsModal: React.FC<{
                             <circle cx={x} cy={sY(t.baselineTotalDebt)} r="4" fill="#f43f5e" stroke="#0f172a" strokeWidth="1.2" />
                           </>
                         )}
-                        {(i === 0 || i === traj.length - 1 || i % 4 === 0) && (
+                        {(i === 0 || i === traj.length - 1 || i % (strategyHorizon === 12 ? 3 : 4) === 0) && (
                           <text
                             x={x}
                             y={sH - 8}
@@ -2399,10 +2425,10 @@ export const BalanceAnalyticsModal: React.FC<{
                       <th className="p-2.5 text-right">APR</th>
                       <th className="p-2.5 text-right">Current Bal</th>
                       <th className="p-2.5 text-right">Min Due</th>
-                      <th className="p-2.5 text-right">24-Mo Alone Extra</th>
+                      <th className="p-2.5 text-right">{strategyHorizon}-Mo Alone Extra</th>
                       <th className="p-2.5">Strategy Payoff</th>
                       <th className="p-2.5 text-right">Freed Min/mo</th>
-                      <th className="p-2.5 text-right">24-Mo Int. Saved</th>
+                      <th className="p-2.5 text-right">{strategyHorizon}-Mo Int. Saved</th>
                       <th className="p-2.5">Decision</th>
                     </tr>
                   </thead>
@@ -2436,7 +2462,7 @@ export const BalanceAnalyticsModal: React.FC<{
                             </span>
                           ) : (
                             <span className="text-[#6b675e] dark:text-slate-400">
-                              Rem {formatUSD(a.endingBalance24)} @ Mo 24
+                              Rem {formatUSD(a.endingBalance24)} @ Mo {strategyHorizon}
                             </span>
                           )}
                         </td>
@@ -2451,7 +2477,7 @@ export const BalanceAnalyticsModal: React.FC<{
                             className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                               a.verdict === 'Quick Win (<= 3 mo)'
                                 ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300'
-                                : a.verdict === '2-Yr Payoff Target'
+                                : a.verdict === '2-Yr Payoff Target' || a.verdict === '1-Yr Payoff Target'
                                 ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
                                 : a.verdict === 'Partial Paydown'
                                 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'

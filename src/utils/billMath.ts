@@ -1174,7 +1174,7 @@ export interface TwoYearBillAllocation {
   totalInterestPaid24: number;
   interestSaved24: number;
   freedMinimumCash: number;
-  verdict: 'Quick Win (<= 3 mo)' | '2-Yr Payoff Target' | 'Partial Paydown' | 'Hold at Minimum';
+  verdict: 'Quick Win (<= 3 mo)' | '1-Yr Payoff Target' | '2-Yr Payoff Target' | 'Partial Paydown' | 'Hold at Minimum';
 }
 
 export interface TwoYearStrategyTrajectoryPoint {
@@ -1188,6 +1188,7 @@ export interface TwoYearStrategyTrajectoryPoint {
 
 export interface TwoYearPayoffPlanResult {
   startMonth: string;
+  horizonMonths: 12 | 24;
   strategy: PayoffStrategyMode;
   extraMonthlyBudget: number;
   cashFlowAvailable: number;
@@ -1216,9 +1217,11 @@ export function buildTwoYearPayoffPlan(
     extraMonthlyBudget?: number;
     rollFreedMinimums?: boolean;
     excludeLowAprLoans?: boolean;
+    horizonMonths?: 12 | 24;
   } = {}
 ): TwoYearPayoffPlanResult {
   const startMonth = monthData.month || '2026-12';
+  const horizonMonths: 12 | 24 = options.horizonMonths === 12 ? 12 : 24;
   const strategy: PayoffStrategyMode = options.strategy || 'avalanche';
   const rollFreedMinimums = options.rollFreedMinimums !== false;
   const excludeLowAprLoans = options.excludeLowAprLoans !== false;
@@ -1302,7 +1305,7 @@ export function buildTwoYearPayoffPlan(
     },
   ];
 
-  for (let m = 1; m <= 24; m++) {
+  for (let m = 1; m <= horizonMonths; m++) {
     // Step 1: Minimums-only baseline
     for (const acc of accounts) {
       if (acc.baseBal <= 0) continue;
@@ -1371,14 +1374,15 @@ export function buildTwoYearPayoffPlan(
 
   const allocations: TwoYearBillAllocation[] = accounts.map((acc) => {
     const monthlyInterest = round2((acc.startBal * acc.apr) / 100 / 12);
-    const req24 = computeRequiredPaymentForMonths(acc.startBal, acc.apr, 24);
+    const reqHorizon = computeRequiredPaymentForMonths(acc.startBal, acc.apr, horizonMonths);
     const soloMin = simulateFixedPaymentSchedule(acc.startBal, acc.apr, acc.minDue, startMonth);
     const paidOff = acc.paidOffMonth !== null;
+    const targetLabel = horizonMonths === 12 ? '1-Yr Payoff Target' : '2-Yr Payoff Target';
     const verdict: TwoYearBillAllocation['verdict'] =
       paidOff && (acc.paidOffMonth || 99) <= 3
         ? 'Quick Win (<= 3 mo)'
         : paidOff
-        ? '2-Yr Payoff Target'
+        ? targetLabel
         : acc.stratBal < acc.startBal * 0.85
         ? 'Partial Paydown'
         : 'Hold at Minimum';
@@ -1391,8 +1395,8 @@ export function buildTwoYearPayoffPlan(
       startingBalance: acc.startBal,
       minimumDue: acc.minDue,
       monthlyInterest,
-      required24MoAlone: req24,
-      extra24MoOverMin: round2(Math.max(0, req24 - acc.minDue)),
+      required24MoAlone: reqHorizon,
+      extra24MoOverMin: round2(Math.max(0, reqHorizon - acc.minDue)),
       soloMinPayoffMonths: soloMin.payoffMonths,
       priorityRank: acc.rank,
       paidOffIn24Months: paidOff,
@@ -1413,6 +1417,7 @@ export function buildTwoYearPayoffPlan(
 
   return {
     startMonth,
+    horizonMonths,
     strategy,
     extraMonthlyBudget,
     cashFlowAvailable,

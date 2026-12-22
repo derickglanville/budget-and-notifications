@@ -808,6 +808,19 @@ test('analyzeBillPayoffOptions and buildTwoYearPayoffPlan recommend 2-year targe
     excludeLowAprLoans: true,
   });
   assert.equal(snowball.allocations[0].name, 'Amex Centurion'); // $142 smallest balance first -> Quick Win
+
+  const oneYearPlan = buildTwoYearPayoffPlan(monthBudget, {
+    strategy: 'avalanche',
+    extraMonthlyBudget: 500,
+    rollFreedMinimums: true,
+    excludeLowAprLoans: true,
+    horizonMonths: 12,
+  });
+  assert.equal(oneYearPlan.horizonMonths, 12);
+  assert.equal(oneYearPlan.trajectory.length, 13); // Mo 0 .. Mo 12
+  assert.equal(oneYearPlan.trajectory[12].monthOffset, 12);
+  assert.equal(oneYearPlan.allocations[0].verdict, 'Quick Win (<= 3 mo)');
+  assert.equal(oneYearPlan.allocations[2].verdict, '1-Yr Payoff Target');
   assert.equal(snowball.allocations[0].verdict, 'Quick Win (<= 3 mo)');
 });
 
