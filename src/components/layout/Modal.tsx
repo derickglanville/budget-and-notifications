@@ -8,6 +8,7 @@ interface ModalProps {
   subtitle?: string;
   size?: 'md' | 'lg' | 'xl' | 'full';
   allowPopout?: boolean;
+  closeOnBackdrop?: boolean;
   headerActions?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -19,6 +20,7 @@ export const Modal: React.FC<ModalProps> = ({
   subtitle,
   size = 'xl',
   allowPopout = false,
+  closeOnBackdrop = false,
   headerActions,
   children,
 }) => {
@@ -87,7 +89,7 @@ export const Modal: React.FC<ModalProps> = ({
       aria-modal="true"
       aria-labelledby={titleId}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onCloseRef.current();
+        if (closeOnBackdrop && e.target === e.currentTarget) onCloseRef.current();
       }}
     >
       <div

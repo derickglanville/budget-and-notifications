@@ -257,8 +257,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const loadClientData = useCallback(
-    async (cid: ClientId, monthOverride?: string) => {
-      setLoading(true);
+    async (cid: ClientId, monthOverride?: string, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (silent) {
+        setSyncing(true);
+      } else {
+        setLoading(true);
+      }
       try {
         await flushOfflineQueue();
         const res = await fetchClientWorkspace(cid);
@@ -276,9 +281,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await refreshDiagnostics(true, msg);
-        pushToast({ tone: 'error', title: 'Failed to load workspace', detail: msg });
+        if (!silent) {
+          pushToast({ tone: 'error', title: 'Failed to load workspace', detail: msg });
+        }
       } finally {
-        setLoading(false);
+        if (silent) {
+          setSyncing(false);
+        } else {
+          setLoading(false);
+        }
       }
     },
     [loadMonth, pushToast, refreshDiagnostics]
@@ -303,7 +314,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (user) {
         setCurrentUser(user.email || currentUser);
-        loadClientData(activeClient);
+        loadClientData(activeClient, undefined, { silent: Boolean(clientState) });
       }
     });
   }, [activeClient, currentUser, loadClientData, setCurrentUser]);
@@ -315,7 +326,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = Date.now();
       if (now - lastForegroundSyncRef.current < 15_000) return;
       lastForegroundSyncRef.current = now;
-      loadClientData(activeClient, selectedMonth);
+      loadClientData(activeClient, selectedMonth, { silent: true });
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -324,7 +335,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const hourlyTimer = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        loadClientData(activeClient, selectedMonth);
+        loadClientData(activeClient, selectedMonth, { silent: true });
       }
     }, 60 * 60 * 1000);
     document.addEventListener('visibilitychange', onVisibility);
