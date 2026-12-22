@@ -8,6 +8,7 @@ import {
   Home,
   Image as ImageIcon,
   Plus,
+  RefreshCw,
   Send,
   Trash2,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import {
   fetchAdminBillDigest,
   fetchMediaBlob,
   fetchNotifications,
+  fetchSpendingData,
   sendAdminBillDigest,
   updateNotificationRule,
   uploadMediaBlob,
@@ -32,6 +34,7 @@ import type {
 } from '../../types/index.ts';
 import { addMonthsISO, compareISODesc, formatDateNY, formatDateTimeNY, getTodayNY } from '../../utils/dates.ts';
 import { formatUSD, round2, toNum } from '../../utils/money.ts';
+import { findNewHospitalPaymentsFromTransactions } from '../../utils/spendingMath.ts';
 import { ConfirmDialog } from '../layout/ConfirmDialog.tsx';
 import { Modal } from '../layout/Modal.tsx';
 
@@ -457,6 +460,7 @@ export const HospitalPlanModal: React.FC<{ open: boolean; onClose: () => void }>
   const [payDate, setPayDate] = useState(getTodayNY());
   const [payAmount, setPayAmount] = useState(hosp?.expectedPayment || 77);
   const [payDesc, setPayDesc] = useState('Monthly automatic MyChart payment');
+  const [syncingWf, setSyncingWf] = useState(false);
 
   if (!hosp) return null;
 
@@ -467,6 +471,53 @@ export const HospitalPlanModal: React.FC<{ open: boolean; onClose: () => void }>
   );
   const remaining = round2(Math.max(0, toNum(hosp.openingBalance) - totalPayments));
   const sortedRecords = [...(hosp.records || [])].sort((a, b) => compareISODesc(a.date, b.date));
+
+  const handleSyncFromWellsFargo = async () => {
+    setSyncingWf(true);
+    try {
+      const data = await fetchSpendingData('', '12m');
+      const { newRecords, latestMatchedTx } = findNewHospitalPaymentsFromTransactions(
+        data.transactions || [],
+        hosp.records || [],
+        hosp.paymentMethod || 'Checking x9616'
+      );
+      if (newRecords.length > 0) {
+        await updateClientState((prev) => ({
+          ...prev,
+          hospitalBill: {
+            ...prev.hospitalBill!,
+            records: [...newRecords, ...(prev.hospitalBill?.records || [])],
+          },
+        }));
+        const totalAdded = round2(newRecords.reduce((s, r) => s + toNum(r.amount), 0));
+        pushToast({
+          tone: 'success',
+          title: `Synced ${newRecords.length} Wells Fargo payment${newRecords.length > 1 ? 's' : ''}`,
+          detail: `Added ${formatUSD(totalAdded)} (${newRecords.map((r) => formatDateNY(r.date)).join(', ')}).`,
+        });
+      } else if (latestMatchedTx) {
+        pushToast({
+          tone: 'info',
+          title: 'Hospital payments already up to date',
+          detail: `Latest Wells Fargo match is ${formatDateNY(latestMatchedTx.date)} (${formatUSD(Math.abs(toNum(latestMatchedTx.deduct)))}).`,
+        });
+      } else {
+        pushToast({
+          tone: 'info',
+          title: 'No matching Wells Fargo payments found',
+          detail: 'No WPHospital / White Plains Hospital outflows were found in the last 12 months.',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Wells Fargo sync failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSyncingWf(false);
+    }
+  };
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -519,12 +570,21 @@ export const HospitalPlanModal: React.FC<{ open: boolean; onClose: () => void }>
           {hosp.notes}
         </p>
 
-        <form onSubmit={handleRecordPayment} className="grid grid-cols-1 gap-2 rounded-xl border border-[#e3dfd4] p-3 sm:grid-cols-4 dark:border-slate-800">
+        <form onSubmit={handleRecordPayment} className="grid grid-cols-1 gap-2 rounded-xl border border-[#e3dfd4] p-3 sm:grid-cols-5 dark:border-slate-800">
           <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} className="rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
           <input type="number" step="0.01" min={0} value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} className="rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
           <input value={payDesc} onChange={(e) => setPayDesc(e.target.value)} className="rounded-lg border border-[#dcd8ce] bg-[#faf8f4] px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
-          <button type="submit" className="touch-target rounded-lg bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-white">
+          <button type="submit" className="touch-target rounded-lg bg-[#1f7a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#17613b]">
             + Record Payment
+          </button>
+          <button
+            type="button"
+            disabled={syncingWf}
+            onClick={handleSyncFromWellsFargo}
+            className="touch-target inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncingWf ? 'animate-spin' : ''}`} />
+            {syncingWf ? 'Checking...' : 'Get Latest from Wells Fargo'}
           </button>
         </form>
 

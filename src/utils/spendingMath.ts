@@ -1,5 +1,6 @@
-import type { BankTransaction, BillRecord, MonthlyBudget, SpendingPlanItem } from '../types/index.ts';
+import type { BankTransaction, BillRecord, HospitalRecord, MonthlyBudget, SpendingPlanItem } from '../types/index.ts';
 import { getBillIdentityKey, shouldDefaultHidden } from './billMath.ts';
+import { addDaysISO, compareISODesc, diffDaysISO } from './dates.ts';
 import { fromCents, round2, toCents, toNum } from './money.ts';
 import spendingRules from './spendingRules.json' with { type: 'json' };
 
@@ -337,4 +338,61 @@ export function matchesCompoundSearch(haystack: string, query: string): boolean 
     if (andTerms.length === 0) return false;
     return andTerms.every((term) => hayLower.includes(term));
   });
+}
+
+/**
+ * Matches new White Plains Hospital payment plan outflows (`WPHospital` / `White Plains Hosp`)
+ * from Wells Fargo bank transactions without duplicating payments already entered around the same
+ * settlement window (±5 days, same dollar amount) or importing pre-plan historical payments.
+ */
+export function findNewHospitalPaymentsFromTransactions(
+  transactions: BankTransaction[],
+  existingRecords: HospitalRecord[],
+  fallbackMethod = 'Checking x9616'
+): { newRecords: HospitalRecord[]; latestMatchedTx: BankTransaction | null } {
+  const planPattern = /\bwphospital\b|white\s*plains\s*hosp/i;
+  const planTxs = [...transactions]
+    .filter((tx) => toNum(tx.deduct) < 0 && planPattern.test(tx.description || ''))
+    .sort((a, b) => compareISODesc(a.date, b.date));
+
+  if (planTxs.length === 0) {
+    return { newRecords: [], latestMatchedTx: null };
+  }
+
+  const latestMatchedTx = planTxs[0];
+  const existingPayments = existingRecords
+    .filter((r) => r.type === 'payment' && Boolean(r.date))
+    .sort((a, b) => compareISODesc(a.date, b.date));
+  const latestExistingDate = existingPayments[0]?.date || '';
+  const windowFloor = latestExistingDate ? addDaysISO(latestExistingDate, -5) : '';
+
+  const newRecords: HospitalRecord[] = [];
+  for (const tx of planTxs) {
+    if (!tx.date) continue;
+    if (windowFloor && tx.date < windowFloor) continue;
+    const amt = round2(Math.abs(toNum(tx.deduct)));
+    if (amt <= 0) continue;
+
+    const wfId = `hosp-wf-${tx.id}`;
+    const alreadyRecorded = existingRecords.some((r) => {
+      if (r.id === wfId) return true;
+      if (Math.abs(round2(toNum(r.amount)) - amt) > 0.01) return false;
+      return Math.abs(diffDaysISO(r.date, tx.date)) <= 5;
+    });
+
+    if (alreadyRecorded) continue;
+
+    newRecords.push({
+      id: wfId,
+      date: tx.date,
+      type: 'payment',
+      amount: amt,
+      method: fallbackMethod,
+      description: `${tx.description.trim()} (from Wells Fargo)`,
+      affectsBalance: true,
+      paidDate: tx.date,
+    });
+  }
+
+  return { newRecords, latestMatchedTx };
 }

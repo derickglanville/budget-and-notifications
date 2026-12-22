@@ -36,6 +36,7 @@ import {
 } from '../src/utils/oilMath.ts';
 import {
   classifyBankTransaction,
+  findNewHospitalPaymentsFromTransactions,
   matchesCompoundSearch,
   summarizeCreditCardProgress,
   summarizeIrregularPlan,
@@ -504,6 +505,32 @@ test('Spending classification excludes debt & transfers from direct spending and
     kind: 'debt',
     category: 'Credit-card and loan payments',
   });
+  assert.deepEqual(classifyBankTransaction('CITIZENSBANK NA CARD PYMT 261221 011500120005', null, -160), {
+    kind: 'debt',
+    category: 'Credit-card and loan payments',
+  });
+  assert.deepEqual(classifyBankTransaction('KEY BANK Payment GLANVILLE', null, -150), {
+    kind: 'debt',
+    category: 'Credit-card and loan payments',
+  });
+
+  const wfSync = findNewHospitalPaymentsFromTransactions(
+    [
+      { id: 'tx-dec', date: '2026-12-22', description: 'WPHospital 9146811026 261221', deposit: null, deduct: -77, balance: 326.27, category: 'Medical', kind: 'spending' },
+      { id: 'tx-nyp', date: '2026-12-21', description: 'PURCHASE AUTHORIZED ON 12/19 NYP MYCHART SBO', deposit: null, deduct: -75, balance: 528.82, category: 'Medical', kind: 'spending' },
+      { id: 'tx-nov', date: '2026-11-23', description: 'WPHospital 9146811026 261121 Derick Glanville', deposit: null, deduct: -77, balance: 400, category: 'Medical', kind: 'spending' },
+      { id: 'tx-jul', date: '2026-07-22', description: 'WPHospital 9146811026 260721 Derick Glanville', deposit: null, deduct: -68.75, balance: 500, category: 'Medical', kind: 'spending' },
+    ],
+    [
+      { id: 'hosp-pmt-oct', date: '2026-10-21', type: 'payment', amount: 77, method: 'Checking x9616', description: 'Automatic payment processed', affectsBalance: true },
+      { id: 'hosp-pmt-nov', date: '2026-11-24', type: 'payment', amount: 77, method: 'Withdrawal from checking', description: 'Automatic payment processed', affectsBalance: true },
+    ],
+    'Checking x9616'
+  );
+  assert.equal(wfSync.newRecords.length, 1);
+  assert.equal(wfSync.newRecords[0].date, '2026-12-22');
+  assert.equal(wfSync.newRecords[0].amount, 77);
+  assert.equal(wfSync.latestMatchedTx?.id, 'tx-dec');
 });
 
 test('summarizeCreditCardProgress computes balance totals, previous-month change, and Admin Diff', () => {
