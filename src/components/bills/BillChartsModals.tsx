@@ -1020,6 +1020,7 @@ export const BalanceAnalyticsModal: React.FC<{
 
   // Simulation state
   const [simPayments, setSimPayments] = useState<Record<string, number>>({});
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -2406,8 +2407,18 @@ export const BalanceAnalyticsModal: React.FC<{
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                    {plan.allocations.map((a) => (
-                      <tr key={a.id} className={a.priorityRank === 1 ? 'bg-emerald-500/10' : ''}>
+                    {plan.allocations.map((a) => {
+                      const rowKey = `strategy:${a.id}`;
+                      const isSelected = selectedRowKey === rowKey;
+                      return (
+                      <tr
+                        key={a.id}
+                        onClick={() => setSelectedRowKey((prev) => (prev === rowKey ? null : rowKey))}
+                        aria-selected={isSelected}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected ? 'row-purple-selected' : a.priorityRank === 1 ? 'bg-emerald-500/10' : ''
+                        }`}
+                      >
                         <td className="p-2.5 font-bold">#{a.priorityRank}</td>
                         <td className="p-2.5 font-semibold">{a.name}</td>
                         <td className="p-2.5 text-right text-amber-600 dark:text-amber-300">
@@ -2451,7 +2462,8 @@ export const BalanceAnalyticsModal: React.FC<{
                           </span>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2657,8 +2669,18 @@ export const BalanceAnalyticsModal: React.FC<{
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                          {scenario.otherCards.map((c) => (
-                            <tr key={c.id} className={c.hidden ? 'opacity-75' : ''}>
+                          {scenario.otherCards.map((c) => {
+                            const rowKey = `scenario:${c.id}`;
+                            const isSelected = selectedRowKey === rowKey;
+                            return (
+                            <tr
+                              key={c.id}
+                              onClick={() => setSelectedRowKey((prev) => (prev === rowKey ? null : rowKey))}
+                              aria-selected={isSelected}
+                              className={`cursor-pointer transition-colors ${
+                                isSelected ? 'row-purple-selected' : ''
+                              } ${c.hidden ? 'opacity-75' : ''}`}
+                            >
                               <td className="p-2.5 font-semibold">
                                 {c.name}{' '}
                                 {c.hidden && <span className="ml-1 rounded bg-[#edeae2] px-1 text-[10px] dark:bg-slate-700">Hidden</span>}
@@ -2687,7 +2709,8 @@ export const BalanceAnalyticsModal: React.FC<{
                               <td className="p-2.5 text-right">{formatUSD(c.paidAmount)}</td>
                               <td className="p-2.5 text-right font-semibold">{formatUSD(c.remainingMinToPay)}</td>
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                         <tfoot className="bg-[#e9e5dc] font-bold tabular-nums dark:bg-slate-800">
                           <tr>
@@ -2750,8 +2773,18 @@ export const BalanceAnalyticsModal: React.FC<{
                   </tr>
                 </thead>
                 <tbody className="tabular-nums">
-                  {cardComparison.cards.map((c) => (
-                    <tr key={c.name} className={c.hidden ? 'opacity-75' : ''}>
+                  {cardComparison.cards.map((c) => {
+                    const rowKey = `cards:${c.name}`;
+                    const isSelected = selectedRowKey === rowKey;
+                    return (
+                    <tr
+                      key={c.name}
+                      onClick={() => setSelectedRowKey((prev) => (prev === rowKey ? null : rowKey))}
+                      aria-selected={isSelected}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected ? 'row-purple-selected' : ''
+                      } ${c.hidden ? 'opacity-75' : ''}`}
+                    >
                       <td className="font-semibold">
                         {c.name} {c.hidden && <span className="ml-1 rounded bg-[#edeae2] px-1 text-[10px] dark:bg-slate-700">Hidden</span>}
                       </td>
@@ -2765,7 +2798,8 @@ export const BalanceAnalyticsModal: React.FC<{
                       <td className="text-right">{c.limit > 0 ? formatPercent(c.util) : '—'}</td>
                       <td>{c.status}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2803,8 +2837,19 @@ export const BalanceAnalyticsModal: React.FC<{
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                  {simRows.map(({ bill, simPay, metrics, newBal, payoff }) => (
-                    <tr key={bill.id}>
+                  {simRows.map(({ bill, simPay, metrics, newBal, payoff }) => {
+                    const rowKey = `sim:${bill.id}`;
+                    const isSelected = selectedRowKey === rowKey;
+                    return (
+                    <tr
+                      key={bill.id}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('input,button,select,a')) return;
+                        setSelectedRowKey((prev) => (prev === rowKey ? null : rowKey));
+                      }}
+                      aria-selected={isSelected}
+                      className={`cursor-pointer transition-colors ${isSelected ? 'row-purple-selected' : ''}`}
+                    >
                       <td className="p-2.5 font-semibold">{bill.name}</td>
                       <td className="p-2.5 text-right">{formatUSD(bill.currentBalance)}</td>
                       <td className="p-2.5 text-right">{metrics.apr ? `${metrics.apr}%` : '—'}</td>
@@ -2833,7 +2878,8 @@ export const BalanceAnalyticsModal: React.FC<{
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
