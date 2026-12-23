@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CalendarClock,
@@ -64,9 +65,10 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [importingKind, setImportingKind] = useState<'xlsx' | 'csv' | null>(null);
   const [recentImportSource, setRecentImportSource] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<{
-    state: 'uploading' | 'success' | 'info' | 'error';
+    state: 'uploading' | 'success' | 'warning' | 'info' | 'error';
     title: string;
     detail: string;
+    warnings?: Array<{ sheetRow: number; date: string; expectedAround: string; gapDays: number; description: string; reason: string }>;
   } | null>(null);
   const xlsxInputRef = useRef<HTMLInputElement | null>(null);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
@@ -650,11 +652,21 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       const csvText = await file.text();
       const res = await importCheckingCsv(csvText, file.name);
       const isDup = res.status === 'already_processed';
-      const title = isDup ? 'Checking CSV already processed' : 'Checking CSV import complete';
+      const hasWarnings = Boolean(res.warnings && res.warnings.length > 0);
+      const title = hasWarnings
+        ? `Checking CSV imported (${res.warnings!.length} date-order warning${res.warnings!.length > 1 ? 's' : ''})`
+        : isDup
+        ? 'Checking CSV already processed'
+        : 'Checking CSV import complete';
       const detail =
         res.message ||
         `${res.insertedCount} new posted rows added (${res.retainedCount} total retained${res.latestDate ? `, latest ${res.latestDate}` : ''}).`;
-      setImportStatus({ state: isDup ? 'info' : 'success', title, detail });
+      setImportStatus({
+        state: hasWarnings ? 'warning' : isDup ? 'info' : 'success',
+        title,
+        detail,
+        warnings: res.warnings,
+      });
       pushToast({ tone: isDup ? 'info' : 'success', title, detail });
       setRecentImportSource(res.sourceFilename || file.name);
       setActiveTab('spending');
@@ -687,11 +699,21 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       const base64 = await fileToBase64(file);
       const res = await importBudgetWorkbook(base64, file.name);
       const isDup = res.status === 'already_processed';
-      const title = isDup ? 'Workbook already up to date' : 'Budget workbook imported';
+      const hasWarnings = Boolean(res.warnings && res.warnings.length > 0);
+      const title = hasWarnings
+        ? `Budget workbook imported (${res.warnings!.length} date-order warning${res.warnings!.length > 1 ? 's' : ''})`
+        : isDup
+        ? 'Workbook already up to date'
+        : 'Budget workbook imported';
       const detail =
         res.message ||
         `${res.insertedCount} new rows uploaded (${res.updatedCount ?? 0} existing matched, ${res.retainedCount} total${res.latestDate ? `, latest ${res.latestDate}` : ''}).`;
-      setImportStatus({ state: isDup ? 'info' : 'success', title, detail });
+      setImportStatus({
+        state: hasWarnings ? 'warning' : isDup ? 'info' : 'success',
+        title,
+        detail,
+        warnings: res.warnings,
+      });
       pushToast({ tone: isDup ? 'info' : 'success', title, detail });
       setRecentImportSource(res.sourceFilename || file.name);
       setActiveTab('spending');
@@ -914,20 +936,32 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
 
         {/* Always-Visible Import Progress & Outcome Status Bar */}
         {(() => {
+          const lastHasWarning =
+            lastImport?.status !== 'failed' &&
+            /date warning|out of chronological order|days older than row below|check for a month\/year typo/i.test(
+              String(lastImport?.message || '')
+            );
           const activeBanner = importStatus || (
             lastImport
               ? {
-                  state: (lastImport.status === 'failed' ? 'error' : 'info') as 'error' | 'info',
+                  state: (lastImport.status === 'failed' ? 'error' : lastHasWarning ? 'warning' : 'info') as
+                    | 'error'
+                    | 'warning'
+                    | 'info',
                   title:
                     lastImport.status === 'failed'
                       ? 'Last Import Attempt Failed'
+                      : lastHasWarning
+                      ? `Last Import Had Date-Order Warning (${formatDateTimeNY(lastImport.finished_at)})`
                       : `Last Import Outcome (${formatDateTimeNY(lastImport.finished_at)})`,
                   detail: lastImport.message || `${lastImport.record_count ?? 0} rows processed`,
+                  warnings: undefined,
                 }
               : {
                   state: 'info' as const,
                   title: 'Ready for Import',
                   detail: 'Choose Import Budget (.xlsx) or Import Checking CSV above — status and uploaded rows appear here immediately.',
+                  warnings: undefined,
                 }
           );
 
@@ -937,6 +971,8 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2 text-xs ${
                 activeBanner.state === 'error'
                   ? 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                  : activeBanner.state === 'warning'
+                  ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700/80 dark:bg-amber-950/50 dark:text-amber-200'
                   : activeBanner.state === 'success'
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
                   : activeBanner.state === 'uploading'
@@ -947,6 +983,8 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               <div className="flex items-start gap-2">
                 {activeBanner.state === 'uploading' ? (
                   <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-cyan-600 dark:text-cyan-300" />
+                ) : activeBanner.state === 'warning' ? (
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 ) : activeBanner.state === 'success' ? (
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 ) : (
@@ -955,6 +993,13 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                 <div>
                   <div className="font-bold">{activeBanner.title}</div>
                   <div className="mt-0.5 opacity-90">{activeBanner.detail}</div>
+                  {activeBanner.warnings && activeBanner.warnings.length > 0 && (
+                    <ul className="mt-1.5 list-disc space-y-0.5 pl-4 font-medium">
+                      {activeBanner.warnings.map((w, idx) => (
+                        <li key={`${w.sheetRow}-${idx}`}>{w.reason}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </div>
               {importStatus && importStatus.state !== 'uploading' && (

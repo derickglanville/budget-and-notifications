@@ -632,6 +632,15 @@ export async function importCheckingCsv(csvText: string, fileName: string) {
       latestDate?: string | null;
       importedAt?: string;
       localFallback?: boolean;
+      warnings?: Array<{
+        sheetRow: number;
+        date: string;
+        expectedAround: string;
+        gapDays: number;
+        description: string;
+        amount: number | null;
+        reason: string;
+      }>;
     }>('/helper/import-checking-csv', {
       method: 'POST',
       body: JSON.stringify({ csvText, fileName }),
@@ -671,6 +680,15 @@ export async function importBudgetWorkbook(base64: string, fileName: string) {
       latestDate?: string | null;
       importedAt?: string;
       localFallback?: boolean;
+      warnings?: Array<{
+        sheetRow: number;
+        date: string;
+        expectedAround: string;
+        gapDays: number;
+        description: string;
+        amount: number | null;
+        reason: string;
+      }>;
     }>('/helper/import-budget-xlsx', {
       method: 'POST',
       body: JSON.stringify({ base64, fileName }),

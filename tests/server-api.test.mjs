@@ -367,3 +367,46 @@ test('POST /api/helper/import-budget-xlsx rejects spreadsheets with only numeric
     db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
   }
 });
+
+test('POST /api/helper/import-budget-xlsx flags row-order date typos (e.g. 2/23/2026 above 12/23/2026)', async () => {
+  const { getDb } = await import('../server/db.mjs');
+  const { detectRowOrderDateAnomalies } = await import('../server/importers.mjs');
+  const db = getDb();
+  const marker = String(Date.now());
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Date', 'Transactions', 'Deposit', 'Deduct', 'Balance'],
+    ['2/23/2026', `VERIZON PAYMENTREC ${marker}`, null, 86.99, 4.28],
+    ['12/23/2026', `ONLINE TRANSFER A ${marker}`, 40.0, null, 91.27],
+    ['12/23/2026', `ONLINE TRANSFER B ${marker}`, 35.0, null, 51.27],
+    ['12/22/2026', `KEY BANK PAYMENT ${marker}`, null, 150.0, 176.27],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Wells Fargo');
+  const base64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+
+  try {
+    const resp = await fetch(`${baseUrl}/api/helper/import-budget-xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64, fileName: `Budget-New-datewarn-${marker}.xlsx` }),
+    });
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.equal(body.status, 'synced');
+    assert.ok(Array.isArray(body.warnings) && body.warnings.length === 1);
+    assert.equal(body.warnings[0].sheetRow, 2);
+    assert.equal(body.warnings[0].date, '2026-02-23');
+    assert.equal(body.warnings[0].expectedAround, '2026-12-23');
+    assert.match(body.warnings[0].reason, /Row 2 date 2026-02-23/);
+    assert.match(body.message, /Warning: Row 2 date 2026-02-23/);
+
+    const clean = detectRowOrderDateAnomalies([
+      { sheetRow: 2, date: '2026-12-23', description: 'OK 1', deposit: 40, deduct: null },
+      { sheetRow: 3, date: '2026-12-22', description: 'OK 2', deposit: null, deduct: -10 },
+    ], '2026-12-23');
+    assert.equal(clean.length, 0);
+  } finally {
+    db.prepare('DELETE FROM spending_transactions WHERE description LIKE ?').run(`%${marker}%`);
+    db.prepare('DELETE FROM job_runs WHERE message LIKE ?').run(`%${marker}%`);
+  }
+});

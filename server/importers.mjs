@@ -77,6 +77,187 @@ function parseFlexibleDate(val) {
   return '';
 }
 
+const OUT_OF_ORDER_GAP_DAYS = 14;
+
+function parseIsoUtcMs(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return NaN;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function daysBetweenIso(laterIso, earlierIso) {
+  const a = parseIsoUtcMs(laterIso);
+  const b = parseIsoUtcMs(earlierIso);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((a - b) / 86400000);
+}
+
+/**
+ * Detect rows whose parsed date violates the surrounding chronological row order
+ * (e.g. a "2/23/2026" typo immediately above "12/23/2026" rows) or jumps > 14 days
+ * into the future relative to today.
+ */
+export function detectRowOrderDateAnomalies(staged, todayISO = new Date().toISOString().slice(0, 10)) {
+  if (!Array.isArray(staged) || staged.length === 0) return [];
+  const warnings = [];
+  const flaggedIdx = new Set();
+
+  const pushWarning = (idx, expectedAround, gapDays, detailPrefix) => {
+    if (flaggedIdx.has(idx)) return;
+    flaggedIdx.add(idx);
+    const r = staged[idx];
+    const amt = r.deposit !== null && r.deposit !== undefined ? r.deposit : r.deduct;
+    const amtText = amt !== null && amt !== undefined ? ` (${amt < 0 ? '-' : '+'}$${Math.abs(Number(amt)).toFixed(2)})` : '';
+    warnings.push({
+      sheetRow: r.sheetRow ?? idx + 1,
+      date: r.date,
+      expectedAround,
+      gapDays: Math.abs(gapDays),
+      description: r.description,
+      amount: amt ?? null,
+      reason: `Row ${r.sheetRow ?? idx + 1} date ${r.date} ${detailPrefix} "${r.description}"${amtText} — check for a month/year typo.`,
+    });
+  };
+
+  for (let i = 0; i < staged.length; i++) {
+    const futureDays = daysBetweenIso(staged[i].date, todayISO);
+    if (futureDays > OUT_OF_ORDER_GAP_DAYS) {
+      pushWarning(i, todayISO, futureDays, `is ${futureDays} days in the future (after ${todayISO}) for`);
+    }
+  }
+
+  if (staged.length < 2) return warnings;
+
+  // Balance continuity check: if row[i-1] balance === row[i] balance + net(row[i-1]),
+  // then row[i-1] occurred chronologically AFTER row[i], so row[i-1].date must not be > 14 days older.
+  for (let i = 1; i < staged.length; i++) {
+    const prev = staged[i - 1];
+    const cur = staged[i];
+    if (prev.balance !== null && prev.balance !== undefined && cur.balance !== null && cur.balance !== undefined) {
+      const dep = prev.deposit !== null && prev.deposit !== undefined ? Number(prev.deposit) : 0;
+      const ded = prev.deduct !== null && prev.deduct !== undefined ? -Math.abs(Number(prev.deduct)) : 0;
+      const net = dep + ded;
+      if (Math.abs((Number(cur.balance) + net) - Number(prev.balance)) <= 0.02) {
+        const backwardGap = daysBetweenIso(cur.date, prev.date);
+        if (backwardGap > OUT_OF_ORDER_GAP_DAYS) {
+          pushWarning(
+            i - 1,
+            cur.date,
+            backwardGap,
+            `is ${backwardGap} days older than row below (${cur.date}) even though running balance continues from it for`
+          );
+        }
+      }
+    }
+  }
+
+  let descVotes = 0;
+  let ascVotes = 0;
+  for (let i = 1; i < staged.length && descVotes + ascVotes < 80; i++) {
+    if (staged[i - 1].date > staged[i].date) descVotes++;
+    else if (staged[i - 1].date < staged[i].date) ascVotes++;
+  }
+  const isDesc = descVotes >= ascVotes;
+
+  // Check top row outlier (e.g. Row 4 = 2/23/2026 while Rows 5+ = 12/23/2026)
+  if (!flaggedIdx.has(0) && staged.length >= 2) {
+    const first = staged[0].date;
+    const second = staged[1].date;
+    const third = staged.length >= 3 ? staged[2].date : second;
+    if (isDesc) {
+      const gap = daysBetweenIso(second, first);
+      const nextConsistent = staged.length < 3 || daysBetweenIso(second, third) >= -OUT_OF_ORDER_GAP_DAYS;
+      if (gap > OUT_OF_ORDER_GAP_DAYS && nextConsistent) {
+        pushWarning(
+          0,
+          second,
+          gap,
+          `is ${gap} days older than row below (${second}) in newest-first order for`
+        );
+      }
+    } else {
+      const gap = daysBetweenIso(first, second);
+      const nextConsistent = staged.length < 3 || daysBetweenIso(third, second) >= -OUT_OF_ORDER_GAP_DAYS;
+      if (gap > OUT_OF_ORDER_GAP_DAYS && nextConsistent) {
+        pushWarning(
+          0,
+          second,
+          gap,
+          `is ${gap} days newer than row below (${second}) in oldest-first order for`
+        );
+      }
+    }
+  }
+
+  let anchorIdx = flaggedIdx.has(0) ? 1 : 0;
+  for (let i = anchorIdx + 1; i < staged.length; i++) {
+    if (flaggedIdx.has(i)) continue;
+    const anchor = staged[anchorIdx].date;
+    const cur = staged[i].date;
+    const next = i + 1 < staged.length ? staged[i + 1].date : null;
+
+    if (isDesc) {
+      const jumpForward = daysBetweenIso(cur, anchor);
+      if (jumpForward > OUT_OF_ORDER_GAP_DAYS && (!next || daysBetweenIso(next, anchor) <= OUT_OF_ORDER_GAP_DAYS)) {
+        pushWarning(
+          i,
+          anchor,
+          jumpForward,
+          `jumps ${jumpForward} days ahead of row above (${anchor}) for`
+        );
+        continue;
+      }
+      if (next) {
+        const dipBehindNext = daysBetweenIso(next, cur);
+        const anchorToNextOk = daysBetweenIso(anchor, next) >= -OUT_OF_ORDER_GAP_DAYS;
+        if (dipBehindNext > OUT_OF_ORDER_GAP_DAYS && anchorToNextOk) {
+          pushWarning(
+            i,
+            next,
+            dipBehindNext,
+            `drops ${dipBehindNext} days earlier than adjacent ${next} for`
+          );
+          continue;
+        }
+      }
+    } else {
+      const jumpBackward = daysBetweenIso(anchor, cur);
+      if (jumpBackward > OUT_OF_ORDER_GAP_DAYS && (!next || daysBetweenIso(anchor, next) <= OUT_OF_ORDER_GAP_DAYS)) {
+        pushWarning(
+          i,
+          anchor,
+          jumpBackward,
+          `jumps ${jumpBackward} days older than row above (${anchor}) for`
+        );
+        continue;
+      }
+      if (next) {
+        const spikeAheadNext = daysBetweenIso(cur, next);
+        const anchorToNextOk = daysBetweenIso(next, anchor) >= -OUT_OF_ORDER_GAP_DAYS;
+        if (spikeAheadNext > OUT_OF_ORDER_GAP_DAYS && anchorToNextOk) {
+          pushWarning(
+            i,
+            next,
+            spikeAheadNext,
+            `jumps ${spikeAheadNext} days newer than adjacent ${next} for`
+          );
+          continue;
+        }
+      }
+    }
+
+    anchorIdx = i;
+  }
+
+  return warnings;
+}
+
+function formatDateWarningsSuffix(warnings) {
+  if (!warnings || warnings.length === 0) return '';
+  if (warnings.length === 1) return ` — Warning: ${warnings[0].reason}`;
+  return ` — ${warnings.length} row-order date warnings (first: ${warnings[0].reason})`;
+}
+
 function parseMoneyCell(val) {
   if (val === null || val === undefined || val === '') return null;
   if (typeof val === 'number') return Number.isFinite(val) ? Math.round(val * 100) / 100 : null;
@@ -541,6 +722,10 @@ export function importCheckingCsvContent(csvText, sourceFilename = 'Checking.csv
         );
       }
     }
+    const warnings = detectRowOrderDateAnomalies(staged);
+    const latestDate = staged.reduce((max, r) => (r.date > max ? r.date : max), '');
+    const csvMsg = `Imported ${insertedCount} new posted rows (${staged.length} total retained${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename}.${formatDateWarningsSuffix(warnings)}`;
+    const jobMsg = `Imported ${insertedCount} new posted rows (${updatedCount} matched existing, ${staged.length} total retained) from ${sourceFilename}${formatDateWarningsSuffix(warnings)}`;
     const finishedAt = new Date().toISOString();
     db.prepare(`
       INSERT INTO job_runs (id, job_name, status, source_signature, record_count, message, started_at, finished_at)
@@ -549,28 +734,28 @@ export function importCheckingCsvContent(csvText, sourceFilename = 'Checking.csv
       crypto.randomUUID(),
       contentHash,
       staged.length,
-      `Imported ${insertedCount} new posted rows (${updatedCount} matched existing, ${staged.length} total retained) from ${sourceFilename}`,
+      jobMsg,
       startedAt,
       finishedAt
     );
     db.exec('COMMIT;');
+
+    return {
+      status: 'synced',
+      message: csvMsg,
+      sourceFilename,
+      contentHash,
+      insertedCount,
+      updatedCount: staged.length - insertedCount,
+      retainedCount: staged.length,
+      latestDate: latestDate || null,
+      importedAt: startedAt,
+      warnings,
+    };
   } catch (err) {
     db.exec('ROLLBACK;');
     throw err;
   }
-
-  const latestDate = staged.reduce((max, r) => (r.date > max ? r.date : max), '');
-  return {
-    status: 'synced',
-    message: `Imported ${insertedCount} new posted rows (${staged.length} total retained${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename}.`,
-    sourceFilename,
-    contentHash,
-    insertedCount,
-    updatedCount: staged.length - insertedCount,
-    retainedCount: staged.length,
-    latestDate: latestDate || null,
-    importedAt: startedAt,
-  };
 }
 
 /**
@@ -848,9 +1033,10 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
         }
       }
     }
+    const warnings = detectRowOrderDateAnomalies(staged);
     const latestDate = staged.reduce((max, r) => (r.date > max ? r.date : max), '');
     const finishedAt = new Date().toISOString();
-    const msg = `Imported ${insertedCount} new records (${updatedCount} existing matched, ${staged.length} total rows${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename}`;
+    const msg = `Imported ${insertedCount} new records (${updatedCount} existing matched, ${staged.length} total rows${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename}${formatDateWarningsSuffix(warnings)}`;
     db.prepare(`
       INSERT INTO job_runs (id, job_name, status, source_signature, record_count, message, started_at, finished_at)
       VALUES (?, 'budget-xlsx-import', 'success', ?, ?, ?, ?, ?)
@@ -874,6 +1060,7 @@ export function importBudgetWorkbookBuffer(buffer, sourceFilename = 'Budget-New.
       retainedCount: staged.length,
       latestDate: latestDate || null,
       importedAt: finishedAt,
+      warnings,
     };
   } catch (err) {
     db.exec('ROLLBACK;');

@@ -6,6 +6,16 @@ import { classifyBankTransaction } from './spendingMath.ts';
 const IDB_LOCAL_SPENDING_TX_KEY = 'spending_local_transactions_v1';
 const IDB_LOCAL_SPENDING_LAST_IMPORT_KEY = 'spending_local_last_import_v1';
 
+export interface ImportDateWarning {
+  sheetRow: number;
+  date: string;
+  expectedAround: string;
+  gapDays: number;
+  description: string;
+  amount: number | null;
+  reason: string;
+}
+
 export interface LocalImportOutcome {
   status: 'synced' | 'already_processed';
   message: string;
@@ -16,6 +26,7 @@ export interface LocalImportOutcome {
   latestDate: string | null;
   importedAt: string;
   localFallback?: boolean;
+  warnings?: ImportDateWarning[];
 }
 
 export function classifyBankDescriptionClient(
@@ -325,6 +336,141 @@ function makeClientTxKey(t: Pick<BankTransaction, 'date' | 'description' | 'depo
   return `local:${t.date}|${normalizeClientDescForMatch(t.description)}|${dep}|${ded}`;
 }
 
+function parseIsoUtcMsClient(iso: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return NaN;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function daysBetweenIsoClient(laterIso: string, earlierIso: string): number {
+  const a = parseIsoUtcMsClient(laterIso);
+  const b = parseIsoUtcMsClient(earlierIso);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((a - b) / 86400000);
+}
+
+export function detectRowOrderDateAnomaliesClient(
+  staged: BankTransaction[],
+  todayISO = new Date().toISOString().slice(0, 10)
+): ImportDateWarning[] {
+  if (!Array.isArray(staged) || staged.length === 0) return [];
+  const GAP_DAYS = 14;
+  const warnings: ImportDateWarning[] = [];
+  const flaggedIdx = new Set<number>();
+
+  const pushWarning = (idx: number, expectedAround: string, gapDays: number, detailPrefix: string) => {
+    if (flaggedIdx.has(idx)) return;
+    flaggedIdx.add(idx);
+    const r = staged[idx];
+    const amt = r.deposit !== null && r.deposit !== undefined ? r.deposit : r.deduct;
+    const amtText =
+      amt !== null && amt !== undefined ? ` (${amt < 0 ? '-' : '+'}$${Math.abs(Number(amt)).toFixed(2)})` : '';
+    warnings.push({
+      sheetRow: r.sheetRow ?? idx + 1,
+      date: r.date,
+      expectedAround,
+      gapDays: Math.abs(gapDays),
+      description: r.description,
+      amount: amt ?? null,
+      reason: `Row ${r.sheetRow ?? idx + 1} date ${r.date} ${detailPrefix} "${r.description}"${amtText} — check for a month/year typo.`,
+    });
+  };
+
+  for (let i = 0; i < staged.length; i++) {
+    const futureDays = daysBetweenIsoClient(staged[i].date, todayISO);
+    if (futureDays > GAP_DAYS) {
+      pushWarning(i, todayISO, futureDays, `is ${futureDays} days in the future (after ${todayISO}) for`);
+    }
+  }
+  if (staged.length < 2) return warnings;
+
+  for (let i = 1; i < staged.length; i++) {
+    const prev = staged[i - 1];
+    const cur = staged[i];
+    if (prev.balance !== null && prev.balance !== undefined && cur.balance !== null && cur.balance !== undefined) {
+      const dep = prev.deposit !== null && prev.deposit !== undefined ? Number(prev.deposit) : 0;
+      const ded = prev.deduct !== null && prev.deduct !== undefined ? -Math.abs(Number(prev.deduct)) : 0;
+      const net = dep + ded;
+      if (Math.abs((Number(cur.balance) + net) - Number(prev.balance)) <= 0.02) {
+        const backwardGap = daysBetweenIsoClient(cur.date, prev.date);
+        if (backwardGap > GAP_DAYS) {
+          pushWarning(
+            i - 1,
+            cur.date,
+            backwardGap,
+            `is ${backwardGap} days older than row below (${cur.date}) even though running balance continues from it for`
+          );
+        }
+      }
+    }
+  }
+
+  let descVotes = 0;
+  let ascVotes = 0;
+  for (let i = 1; i < staged.length && descVotes + ascVotes < 80; i++) {
+    if (staged[i - 1].date > staged[i].date) descVotes++;
+    else if (staged[i - 1].date < staged[i].date) ascVotes++;
+  }
+  const isDesc = descVotes >= ascVotes;
+
+  if (!flaggedIdx.has(0)) {
+    const first = staged[0].date;
+    const second = staged[1].date;
+    const third = staged.length >= 3 ? staged[2].date : second;
+    if (isDesc) {
+      const gap = daysBetweenIsoClient(second, first);
+      const nextConsistent = staged.length < 3 || daysBetweenIsoClient(second, third) >= -GAP_DAYS;
+      if (gap > GAP_DAYS && nextConsistent) {
+        pushWarning(0, second, gap, `is ${gap} days older than row below (${second}) in newest-first order for`);
+      }
+    } else {
+      const gap = daysBetweenIsoClient(first, second);
+      const nextConsistent = staged.length < 3 || daysBetweenIsoClient(third, second) >= -GAP_DAYS;
+      if (gap > GAP_DAYS && nextConsistent) {
+        pushWarning(0, second, gap, `is ${gap} days newer than row below (${second}) in oldest-first order for`);
+      }
+    }
+  }
+
+  let anchorIdx = flaggedIdx.has(0) ? 1 : 0;
+  for (let i = anchorIdx + 1; i < staged.length; i++) {
+    if (flaggedIdx.has(i)) continue;
+    const anchor = staged[anchorIdx].date;
+    const cur = staged[i].date;
+    const next = i + 1 < staged.length ? staged[i + 1].date : null;
+    if (isDesc) {
+      const jumpForward = daysBetweenIsoClient(cur, anchor);
+      if (jumpForward > GAP_DAYS && (!next || daysBetweenIsoClient(next, anchor) <= GAP_DAYS)) {
+        pushWarning(i, anchor, jumpForward, `jumps ${jumpForward} days ahead of row above (${anchor}) for`);
+        continue;
+      }
+      if (next) {
+        const dipBehindNext = daysBetweenIsoClient(next, cur);
+        if (dipBehindNext > GAP_DAYS && daysBetweenIsoClient(anchor, next) >= -GAP_DAYS) {
+          pushWarning(i, next, dipBehindNext, `drops ${dipBehindNext} days earlier than adjacent ${next} for`);
+          continue;
+        }
+      }
+    } else {
+      const jumpBackward = daysBetweenIsoClient(anchor, cur);
+      if (jumpBackward > GAP_DAYS && (!next || daysBetweenIsoClient(anchor, next) <= GAP_DAYS)) {
+        pushWarning(i, anchor, jumpBackward, `jumps ${jumpBackward} days older than row above (${anchor}) for`);
+        continue;
+      }
+      if (next) {
+        const spikeAheadNext = daysBetweenIsoClient(cur, next);
+        if (spikeAheadNext > GAP_DAYS && daysBetweenIsoClient(next, anchor) >= -GAP_DAYS) {
+          pushWarning(i, next, spikeAheadNext, `jumps ${spikeAheadNext} days newer than adjacent ${next} for`);
+          continue;
+        }
+      }
+    }
+    anchorIdx = i;
+  }
+
+  return warnings;
+}
+
 async function mergeAndPersistLocalTransactions(
   staged: BankTransaction[],
   sourceFilename: string
@@ -362,8 +508,15 @@ async function mergeAndPersistLocalTransactions(
   const merged = Array.from(bySemantic.values()).sort((a, b) => b.date.localeCompare(a.date));
   await idbSet(IDB_LOCAL_SPENDING_TX_KEY, merged);
 
+  const warnings = detectRowOrderDateAnomaliesClient(staged);
+  const warningSuffix =
+    warnings.length === 0
+      ? ''
+      : warnings.length === 1
+      ? ` — Warning: ${warnings[0].reason}`
+      : ` — ${warnings.length} row-order date warnings (first: ${warnings[0].reason})`;
   const latestDate = staged.reduce((m, r) => (r.date > m ? r.date : m), '');
-  const message = `Loaded ${insertedCount} new records (${updatedCount} existing matched, ${staged.length} total rows${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename} into browser storage.`;
+  const message = `Loaded ${insertedCount} new records (${updatedCount} existing matched, ${staged.length} total rows${latestDate ? `, latest ${latestDate}` : ''}) from ${sourceFilename} into browser storage.${warningSuffix}`;
   await idbSet(IDB_LOCAL_SPENDING_LAST_IMPORT_KEY, {
     job_name: sourceFilename.toLowerCase().endsWith('.csv') ? 'checking-csv-import' : 'budget-xlsx-import',
     finished_at: importedAt,
@@ -382,6 +535,7 @@ async function mergeAndPersistLocalTransactions(
     latestDate: latestDate || null,
     importedAt,
     localFallback: true,
+    warnings,
   };
 }
 
