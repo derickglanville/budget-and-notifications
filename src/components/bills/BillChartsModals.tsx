@@ -33,6 +33,7 @@ import {
 } from '../../utils/billMath.ts';
 import { formatDateNY, formatDateTimeNY, formatMonthLabel, getTodayNY } from '../../utils/dates.ts';
 import { formatPercent, formatUSD, round2, toNum } from '../../utils/money.ts';
+import { nextSortState, sortArrow, sortByColumn, type SortState } from '../../utils/tableSort.ts';
 import { Modal } from '../layout/Modal.tsx';
 
 const VIVID_SERIES_COLORS = [
@@ -89,6 +90,9 @@ export const IndividualBillHistoryModal: React.FC<{
   const [rangeMode, setRangeMode] = useState<'6m' | '1y' | 'all'>('1y');
   const [hoverMonth, setHoverMonth] = useState<string | null>(null);
   const [whatIfMonthlyPay, setWhatIfMonthlyPay] = useState<number | null>(null);
+  const [histSort, setHistSort] = useState<
+    SortState<'month' | 'apr' | 'previousBalance' | 'currentBalance' | 'diff' | 'amount' | 'paidAmount' | 'status' | 'paidDate'>
+  >({ key: 'month', dir: 'desc' });
 
   useEffect(() => {
     if (!open) return;
@@ -944,19 +948,43 @@ export const IndividualBillHistoryModal: React.FC<{
             <table className="spreadsheet-table text-left text-xs">
               <thead className="bg-[#edeae2] dark:bg-slate-800">
                 <tr>
-                  <th className="p-2.5">Month (Newest First)</th>
-                  <th className="p-2.5 text-right">APR</th>
-                  <th className="p-2.5 text-right">Prev Bal</th>
-                  <th className="p-2.5 text-right">Cur Bal</th>
-                  <th className="p-2.5 text-right">Net Diff</th>
-                  <th className="p-2.5 text-right">Due Amt</th>
-                  <th className="p-2.5 text-right">Paid Amt</th>
-                  <th className="p-2.5">Status</th>
-                  <th className="p-2.5">Paid Date</th>
+                  {(
+                    [
+                      ['month', 'Month', 'p-2.5'],
+                      ['apr', 'APR', 'p-2.5 text-right'],
+                      ['previousBalance', 'Prev Bal', 'p-2.5 text-right'],
+                      ['currentBalance', 'Cur Bal', 'p-2.5 text-right'],
+                      ['diff', 'Net Diff', 'p-2.5 text-right'],
+                      ['amount', 'Due Amt', 'p-2.5 text-right'],
+                      ['paidAmount', 'Paid Amt', 'p-2.5 text-right'],
+                      ['status', 'Status', 'p-2.5'],
+                      ['paidDate', 'Paid Date', 'p-2.5'],
+                    ] as const
+                  ).map(([k, lbl, cls]) => (
+                    <th
+                      key={k}
+                      onClick={() => setHistSort((s) => nextSortState(s, k, k === 'month' ? 'desc' : 'asc'))}
+                      aria-sort={histSort.key === k ? (histSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      title="Click to sort ascending / descending"
+                      className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                    >
+                      {lbl}
+                      {sortArrow(histSort, k)}
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                {descRows.map((r) => (
+                {sortByColumn(descRows, histSort, (r, k) => {
+                  switch (k) {
+                    case 'apr':
+                      return r.apr > 0 ? r.apr : null;
+                    case 'paidDate':
+                      return r.paidDate || '';
+                    default:
+                      return r[k];
+                  }
+                }).map((r) => (
                   <tr
                     key={r.month}
                     onMouseEnter={() => setHoverMonth(r.month)}
@@ -1026,6 +1054,35 @@ export const BalanceAnalyticsModal: React.FC<{
   // Simulation state
   const [simPayments, setSimPayments] = useState<Record<string, number>>({});
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
+  const [indexedSort, setIndexedSort] = useState<
+    SortState<'name' | 'type' | 'baselineBalance' | 'latestBalance' | 'changeDollar' | 'latestIndex'>
+  >({ key: 'changeDollar', dir: 'asc' });
+  const [interestTableSort, setInterestTableSort] = useState<
+    SortState<'name' | 'apr' | 'currentBalance' | 'estimatedInterest' | 'amount' | 'payMoreLabel' | 'payoffMonths'>
+  >({ key: 'currentBalance', dir: 'desc' });
+  const [strategySort, setStrategySort] = useState<
+    SortState<
+      | 'priorityRank'
+      | 'name'
+      | 'apr'
+      | 'startingBalance'
+      | 'minimumDue'
+      | 'extra24MoOverMin'
+      | 'payoffMonths'
+      | 'freedMinimumCash'
+      | 'interestSaved24'
+      | 'verdict'
+    >
+  >({ key: 'priorityRank', dir: 'asc' });
+  const [scenarioSort, setScenarioSort] = useState<
+    SortState<'name' | 'status' | 'apr' | 'currentBalance' | 'dueAmount' | 'trueMinimum' | 'freedAmount' | 'paidAmount' | 'remainingMinToPay'>
+  >({ key: 'apr', dir: 'desc' });
+  const [cardsSort, setCardsSort] = useState<
+    SortState<'name' | 'apr' | 'prevBal' | 'currBal' | 'change' | 'limit' | 'util' | 'status'>
+  >({ key: 'currBal', dir: 'desc' });
+  const [simSort, setSimSort] = useState<
+    SortState<'name' | 'currentBalance' | 'apr' | 'estimatedInterest' | 'simPay' | 'estimatedPrincipal' | 'newBal' | 'payoffMonths'>
+  >({ key: 'currentBalance', dir: 'desc' });
   const [decisionTip, setDecisionTip] = useState<{
     allocation: TwoYearBillAllocation;
     plan: TwoYearPayoffPlanResult;
@@ -1976,18 +2033,31 @@ export const BalanceAnalyticsModal: React.FC<{
                 <table className="spreadsheet-table text-left text-xs">
                   <thead className="bg-[#edeae2] dark:bg-slate-800">
                     <tr>
-                      <th className="p-2.5">Bill</th>
-                      <th className="p-2.5">Type</th>
-                      <th className="p-2.5 text-right">Baseline Bal</th>
-                      <th className="p-2.5 text-right">Latest Bal</th>
-                      <th className="p-2.5 text-right">Change ($)</th>
-                      <th className="p-2.5 text-right">Index (100 base)</th>
+                      {(
+                        [
+                          ['name', 'Bill', 'p-2.5'],
+                          ['type', 'Type', 'p-2.5'],
+                          ['baselineBalance', 'Baseline Bal', 'p-2.5 text-right'],
+                          ['latestBalance', 'Latest Bal', 'p-2.5 text-right'],
+                          ['changeDollar', 'Change ($)', 'p-2.5 text-right'],
+                          ['latestIndex', 'Index (100 base)', 'p-2.5 text-right'],
+                        ] as const
+                      ).map(([k, lbl, cls]) => (
+                        <th
+                          key={k}
+                          onClick={() => setIndexedSort((s) => nextSortState(s, k))}
+                          aria-sort={indexedSort.key === k ? (indexedSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                          title="Click to sort ascending / descending"
+                          className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                        >
+                          {lbl}
+                          {sortArrow(indexedSort, k)}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                    {[...indexedSeries]
-                      .sort((a, b) => a.changeDollar - b.changeDollar)
-                      .map((s) => (
+                    {sortByColumn(indexedSeries, indexedSort, (s, k) => s[k]).map((s) => (
                         <tr key={s.key}>
                           <td className="p-2.5 font-semibold">{s.name}</td>
                           <td className="p-2.5">{s.type}</td>
@@ -2009,21 +2079,59 @@ export const BalanceAnalyticsModal: React.FC<{
                 <table className="spreadsheet-table text-left text-xs">
                   <thead className="bg-[#edeae2] dark:bg-slate-800">
                     <tr>
-                      <th className="p-2.5">Account</th>
-                      <th className="p-2.5 text-right">APR</th>
-                      <th className="p-2.5 text-right">Cur Balance</th>
-                      <th className="p-2.5 text-right">Est. Monthly Interest</th>
-                      <th className="p-2.5 text-right">Due Amount</th>
-                      <th className="p-2.5">Pay More Guidance</th>
-                      <th className="p-2.5">Path to $0 (≤ 2 Yr)</th>
+                      {(
+                        [
+                          ['name', 'Account', 'p-2.5'],
+                          ['apr', 'APR', 'p-2.5 text-right'],
+                          ['currentBalance', 'Cur Balance', 'p-2.5 text-right'],
+                          ['estimatedInterest', 'Est. Monthly Interest', 'p-2.5 text-right'],
+                          ['amount', 'Due Amount', 'p-2.5 text-right'],
+                          ['payMoreLabel', 'Pay More Guidance', 'p-2.5'],
+                          ['payoffMonths', 'Path to $0 (≤ 2 Yr)', 'p-2.5'],
+                        ] as const
+                      ).map(([k, lbl, cls]) => (
+                        <th
+                          key={k}
+                          onClick={() => setInterestTableSort((s) => nextSortState(s, k))}
+                          aria-sort={interestTableSort.key === k ? (interestTableSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                          title="Click to sort ascending / descending"
+                          className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                        >
+                          {lbl}
+                          {sortArrow(interestTableSort, k)}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                    {(currentMonth?.bills || [])
-                      .filter((b) => toNum(b.currentBalance) > 0)
-                      .map((b) => {
-                        const m = calculateBillRowMetrics(b, 'current');
-                        const payoff = buildPayoffPathSeries(b, currentMonth?.month || getTodayNY().slice(0, 7), 24);
+                    {sortByColumn(
+                      (currentMonth?.bills || [])
+                        .filter((b) => toNum(b.currentBalance) > 0)
+                        .map((b) => ({
+                          b,
+                          m: calculateBillRowMetrics(b, 'current'),
+                          payoff: buildPayoffPathSeries(b, currentMonth?.month || getTodayNY().slice(0, 7), 24),
+                        })),
+                      interestTableSort,
+                      (row, k) => {
+                        switch (k) {
+                          case 'name':
+                            return row.b.name;
+                          case 'apr':
+                            return row.m.apr > 0 ? row.m.apr : null;
+                          case 'currentBalance':
+                            return toNum(row.b.currentBalance);
+                          case 'estimatedInterest':
+                            return row.m.estimatedInterest;
+                          case 'amount':
+                            return toNum(row.b.amount);
+                          case 'payMoreLabel':
+                            return row.m.payMoreLabel;
+                          case 'payoffMonths':
+                            return row.payoff.applicable ? row.payoff.payoffMonths : null;
+                        }
+                      }
+                    ).map(({ b, m, payoff }) => {
                         return (
                           <tr key={b.id}>
                             <td className="p-2.5 font-semibold">{b.name}</td>
@@ -2445,20 +2553,44 @@ export const BalanceAnalyticsModal: React.FC<{
                 <table className="spreadsheet-table text-left text-xs">
                   <thead className="bg-[#edeae2] dark:bg-slate-800">
                     <tr>
-                      <th className="p-2.5">Rank</th>
-                      <th className="p-2.5">Bill</th>
-                      <th className="p-2.5 text-right">APR</th>
-                      <th className="p-2.5 text-right">Current Bal</th>
-                      <th className="p-2.5 text-right">Min Due</th>
-                      <th className="p-2.5 text-right">{strategyHorizon}-Mo Alone Extra</th>
-                      <th className="p-2.5">Strategy Payoff</th>
-                      <th className="p-2.5 text-right">Freed Min/mo</th>
-                      <th className="p-2.5 text-right">{strategyHorizon}-Mo Int. Saved</th>
-                      <th className="p-2.5">Decision</th>
+                      {(
+                        [
+                          ['priorityRank', 'Rank', 'p-2.5'],
+                          ['name', 'Bill', 'p-2.5'],
+                          ['apr', 'APR', 'p-2.5 text-right'],
+                          ['startingBalance', 'Current Bal', 'p-2.5 text-right'],
+                          ['minimumDue', 'Min Due', 'p-2.5 text-right'],
+                          ['extra24MoOverMin', `${strategyHorizon}-Mo Alone Extra`, 'p-2.5 text-right'],
+                          ['payoffMonths', 'Strategy Payoff', 'p-2.5'],
+                          ['freedMinimumCash', 'Freed Min/mo', 'p-2.5 text-right'],
+                          ['interestSaved24', `${strategyHorizon}-Mo Int. Saved`, 'p-2.5 text-right'],
+                          ['verdict', 'Decision', 'p-2.5'],
+                        ] as const
+                      ).map(([k, lbl, cls]) => (
+                        <th
+                          key={k}
+                          onClick={() => setStrategySort((s) => nextSortState(s, k))}
+                          aria-sort={strategySort.key === k ? (strategySort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                          title="Click to sort ascending / descending"
+                          className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                        >
+                          {lbl}
+                          {sortArrow(strategySort, k)}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                    {plan.allocations.map((a) => {
+                    {sortByColumn(plan.allocations, strategySort, (a, k) => {
+                      switch (k) {
+                        case 'apr':
+                          return a.apr > 0 ? a.apr : null;
+                        case 'payoffMonths':
+                          return a.paidOffIn24Months ? a.payoffMonths : null;
+                        default:
+                          return a[k];
+                      }
+                    }).map((a) => {
                       const rowKey = `strategy:${a.id}`;
                       const isSelected = selectedRowKey === rowKey;
                       return (
@@ -2727,19 +2859,37 @@ export const BalanceAnalyticsModal: React.FC<{
                       <table className="spreadsheet-table text-left text-xs">
                         <thead className="bg-[#edeae2] dark:bg-slate-800">
                           <tr>
-                            <th className="p-2.5">Other Credit Card</th>
-                            <th className="p-2.5">Status</th>
-                            <th className="p-2.5 text-right">APR</th>
-                            <th className="p-2.5 text-right">Cur Balance</th>
-                            <th className="p-2.5 text-right">Budgeted Due $</th>
-                            <th className="p-2.5 text-right">True Min $ (Pay Min)</th>
-                            <th className="p-2.5 text-right">Freed for {formatBillTicker(sc.name)}</th>
-                            <th className="p-2.5 text-right">Paid So Far</th>
-                            <th className="p-2.5 text-right">Rem. Min Due</th>
+                            {(
+                              [
+                                ['name', 'Other Credit Card', 'p-2.5'],
+                                ['status', 'Status', 'p-2.5'],
+                                ['apr', 'APR', 'p-2.5 text-right'],
+                                ['currentBalance', 'Cur Balance', 'p-2.5 text-right'],
+                                ['dueAmount', 'Budgeted Due $', 'p-2.5 text-right'],
+                                ['trueMinimum', 'True Min $ (Pay Min)', 'p-2.5 text-right'],
+                                ['freedAmount', `Freed for ${formatBillTicker(sc.name)}`, 'p-2.5 text-right'],
+                                ['paidAmount', 'Paid So Far', 'p-2.5 text-right'],
+                                ['remainingMinToPay', 'Rem. Min Due', 'p-2.5 text-right'],
+                              ] as const
+                            ).map(([k, lbl, cls]) => (
+                              <th
+                                key={k}
+                                onClick={() => setScenarioSort((s) => nextSortState(s, k))}
+                                aria-sort={scenarioSort.key === k ? (scenarioSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                                title="Click to sort ascending / descending"
+                                className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                              >
+                                {lbl}
+                                {sortArrow(scenarioSort, k)}
+                              </th>
+                            ))}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                          {scenario.otherCards.map((c) => {
+                          {sortByColumn(scenario.otherCards, scenarioSort, (c, k) => {
+                            if (k === 'apr') return c.apr > 0 ? c.apr : null;
+                            return c[k];
+                          }).map((c) => {
                             const rowKey = `scenario:${c.id}`;
                             const isSelected = selectedRowKey === rowKey;
                             return (
@@ -2832,18 +2982,37 @@ export const BalanceAnalyticsModal: React.FC<{
               <table className="spreadsheet-table text-left text-xs">
                 <thead>
                   <tr>
-                    <th>Card</th>
-                    <th className="text-right">APR</th>
-                    <th className="text-right">Prior Bal</th>
-                    <th className="text-right">Current Bal</th>
-                    <th className="text-right">Change</th>
-                    <th className="text-right">Limit</th>
-                    <th className="text-right">Util %</th>
-                    <th>Status</th>
+                    {(
+                      [
+                        ['name', 'Card', ''],
+                        ['apr', 'APR', 'text-right'],
+                        ['prevBal', 'Prior Bal', 'text-right'],
+                        ['currBal', 'Current Bal', 'text-right'],
+                        ['change', 'Change', 'text-right'],
+                        ['limit', 'Limit', 'text-right'],
+                        ['util', 'Util %', 'text-right'],
+                        ['status', 'Status', ''],
+                      ] as const
+                    ).map(([k, lbl, cls]) => (
+                      <th
+                        key={k}
+                        onClick={() => setCardsSort((s) => nextSortState(s, k))}
+                        aria-sort={cardsSort.key === k ? (cardsSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                        title="Click to sort ascending / descending"
+                        className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                      >
+                        {lbl}
+                        {sortArrow(cardsSort, k)}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="tabular-nums">
-                  {cardComparison.cards.map((c) => {
+                  {sortByColumn(cardComparison.cards, cardsSort, (c, k) => {
+                    if (k === 'apr') return c.apr > 0 ? c.apr : null;
+                    if (k === 'limit' || k === 'util') return c.limit > 0 ? c[k] : null;
+                    return c[k];
+                  }).map((c) => {
                     const rowKey = `cards:${c.name}`;
                     const isSelected = selectedRowKey === rowKey;
                     return (
@@ -2896,18 +3065,52 @@ export const BalanceAnalyticsModal: React.FC<{
               <table className="spreadsheet-table text-left text-xs">
                 <thead className="bg-[#edeae2] dark:bg-slate-800">
                   <tr>
-                    <th className="p-2.5">Account</th>
-                    <th className="p-2.5 text-right">Current Bal</th>
-                    <th className="p-2.5 text-right">APR</th>
-                    <th className="p-2.5 text-right">Est. Interest</th>
-                    <th className="p-2.5 text-right">Prospective Payment ($)</th>
-                    <th className="p-2.5 text-right">Est. Principal</th>
-                    <th className="p-2.5 text-right">Projected Bal</th>
-                    <th className="p-2.5">Path to $0 (≤ 2 Yr)</th>
+                    {(
+                      [
+                        ['name', 'Account', 'p-2.5'],
+                        ['currentBalance', 'Current Bal', 'p-2.5 text-right'],
+                        ['apr', 'APR', 'p-2.5 text-right'],
+                        ['estimatedInterest', 'Est. Interest', 'p-2.5 text-right'],
+                        ['simPay', 'Prospective Payment ($)', 'p-2.5 text-right'],
+                        ['estimatedPrincipal', 'Est. Principal', 'p-2.5 text-right'],
+                        ['newBal', 'Projected Bal', 'p-2.5 text-right'],
+                        ['payoffMonths', 'Path to $0 (≤ 2 Yr)', 'p-2.5'],
+                      ] as const
+                    ).map(([k, lbl, cls]) => (
+                      <th
+                        key={k}
+                        onClick={() => setSimSort((s) => nextSortState(s, k))}
+                        aria-sort={simSort.key === k ? (simSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                        title="Click to sort ascending / descending"
+                        className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                      >
+                        {lbl}
+                        {sortArrow(simSort, k)}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                  {simRows.map(({ bill, simPay, metrics, newBal, payoff }) => {
+                  {sortByColumn(simRows, simSort, (row, k) => {
+                    switch (k) {
+                      case 'name':
+                        return row.bill.name;
+                      case 'currentBalance':
+                        return toNum(row.bill.currentBalance);
+                      case 'apr':
+                        return row.metrics.apr > 0 ? row.metrics.apr : null;
+                      case 'estimatedInterest':
+                        return row.metrics.estimatedInterest;
+                      case 'simPay':
+                        return row.simPay;
+                      case 'estimatedPrincipal':
+                        return row.metrics.estimatedPrincipal;
+                      case 'newBal':
+                        return row.newBal;
+                      case 'payoffMonths':
+                        return row.payoff.applicable ? row.payoff.payoffMonths : null;
+                    }
+                  }).map(({ bill, simPay, metrics, newBal, payoff }) => {
                     const rowKey = `sim:${bill.id}`;
                     const isSelected = selectedRowKey === rowKey;
                     return (

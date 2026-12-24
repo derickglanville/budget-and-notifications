@@ -57,6 +57,7 @@ import {
   getTodayNY,
 } from '../../utils/dates.ts';
 import { formatPercent, formatUSD, round2, toNum } from '../../utils/money.ts';
+import { nextSortState, sortArrow, sortByColumn, type SortState } from '../../utils/tableSort.ts';
 import { ConfirmDialog } from '../layout/ConfirmDialog.tsx';
 import { Modal } from '../layout/Modal.tsx';
 import { BalanceAnalyticsModal, IndividualBillHistoryModal } from './BillChartsModals.tsx';
@@ -145,6 +146,34 @@ export type AdminToolId =
   | 'car-service'
   | 'ask-ai';
 
+type BillSortKey =
+  | 'name'
+  | 'type'
+  | 'apr'
+  | 'estInterest'
+  | 'estPrincipal'
+  | 'previousBalance'
+  | 'diff'
+  | 'currentBalance'
+  | 'amount'
+  | 'trueMin'
+  | 'due'
+  | 'recommended'
+  | 'proposed'
+  | 'paidAmount'
+  | 'paidDate'
+  | 'transactionNumber'
+  | 'status'
+  | 'payMore'
+  | 'creditLimit'
+  | 'availableCredit'
+  | 'utilization'
+  | 'notes'
+  | 'expectedPayoff'
+  | 'balanceWithDue';
+
+type DueSixSortKey = 'name' | 'type' | 'due' | 'daysUntil' | 'amount' | 'currentBalance' | 'status';
+
 interface MonthlyBillsViewProps {
   onOpenTool: (tool: AdminToolId) => void;
   onOpenSqliteQuery?: () => void;
@@ -175,6 +204,8 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
   draftMonthRef.current = draftMonth;
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [payWindow, setPayWindow] = useState<'full' | 'early' | 'mid' | 'late'>('full');
+  const [billSort, setBillSort] = useState<SortState<BillSortKey>>({ key: 'due', dir: 'asc' });
+  const [dueSixSort, setDueSixSort] = useState<SortState<DueSixSortKey>>({ key: 'due', dir: 'asc' });
   const [compactView, setCompactView] = useState(true);
   const [gridColumnsMode, setGridColumnsMode] = useState<'fit' | 'all'>('fit');
   const [showProposedCol, setShowProposedCol] = useState(false);
@@ -282,8 +313,81 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
       }
       return true;
     });
-    return sortBillsByDueDate(filtered);
-  }, [draftMonth, payWindow, typeFilter]);
+    if (billSort.key === 'due' && billSort.dir === 'asc') {
+      return sortBillsByDueDate(filtered);
+    }
+    const metricsCache = new Map<string, ReturnType<typeof calculateBillRowMetrics>>();
+    const getMetrics = (b: BillRecord) => {
+      let m = metricsCache.get(b.id);
+      if (!m) {
+        m = calculateBillRowMetrics(b, 'previous');
+        metricsCache.set(b.id, m);
+      }
+      return m;
+    };
+    return sortByColumn(
+      filtered,
+      billSort,
+      (b, key) => {
+        const m = getMetrics(b);
+        switch (key) {
+          case 'name':
+            return b.name;
+          case 'type':
+            return b.type;
+          case 'apr':
+            return m.apr > 0 ? m.apr : null;
+          case 'estInterest':
+            return m.effectiveInterest;
+          case 'estPrincipal':
+            return m.effectivePrincipal;
+          case 'previousBalance':
+            return toNum(b.previousBalance);
+          case 'diff':
+            return round2(toNum(b.currentBalance) - toNum(b.previousBalance));
+          case 'currentBalance':
+            return toNum(b.currentBalance);
+          case 'amount':
+            return toNum(b.amount);
+          case 'trueMin':
+            return toNum(b.trueMinimum);
+          case 'due':
+            return b.due || '';
+          case 'recommended':
+            return m.recommendedAmount > 0 ? m.recommendedAmount : null;
+          case 'proposed':
+            return toNum(b.proposedAmount);
+          case 'paidAmount':
+            return toNum(b.paidAmount);
+          case 'paidDate':
+            return b.paidDate || '';
+          case 'transactionNumber':
+            return b.transactionNumber || '';
+          case 'status':
+            return b.status || '';
+          case 'payMore':
+            return m.payMoreLabel || '';
+          case 'creditLimit':
+            return toNum(b.creditLimit) > 0 ? toNum(b.creditLimit) : null;
+          case 'availableCredit':
+            return toNum(b.creditLimit) > 0 ? m.availableCredit : null;
+          case 'utilization':
+            return toNum(b.creditLimit) > 0 ? m.utilization : null;
+          case 'notes':
+            return b.notes || '';
+          case 'expectedPayoff':
+            return m.expectedPaidOffDate || '';
+          case 'balanceWithDue':
+            return m.withDueAmount;
+        }
+      },
+      (a, b) => {
+        const da = a.due && /^\d{4}-\d{2}-\d{2}$/.test(a.due) ? a.due : '9999-99-99';
+        const db = b.due && /^\d{4}-\d{2}-\d{2}$/.test(b.due) ? b.due : '9999-99-99';
+        return da.localeCompare(db) || a.name.localeCompare(b.name);
+      }
+    );
+  }, [billSort, draftMonth, payWindow, typeFilter]);
 
   const hiddenBills = useMemo(() => {
     if (!draftMonth) return [];
@@ -583,38 +687,68 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
 
   const showAllCols = gridColumnsMode === 'all';
 
+  const renderSortableTh = (
+    key: BillSortKey,
+    label: string,
+    opts?: { className?: string; title?: string; defaultDir?: 'asc' | 'desc' }
+  ) => (
+    <th
+      onClick={() => setBillSort((s) => nextSortState(s, key, opts?.defaultDir ?? 'asc'))}
+      aria-sort={billSort.key === key ? (billSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      title={opts?.title ? `${opts.title} (click to sort asc/desc)` : 'Click to sort ascending / descending'}
+      className={`cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300 ${opts?.className || ''}`}
+    >
+      {label}
+      {sortArrow(billSort, key)}
+    </th>
+  );
+
   const renderSpreadsheetGrid = () => (
     <div className="grid-scroll overflow-x-auto rounded-xl border border-[#dcd8ce] dark:border-slate-800">
       <table className={`spreadsheet-table bills-grid-table text-left ${compactView ? 'text-[11px]' : 'text-xs'}`}>
         <thead className="sticky top-0 z-10 text-[#4a463f] dark:text-slate-200">
           <tr>
-            <th className="sticky left-0 z-20 min-w-[104px] max-w-[122px]">Bill ({visibleBills.length})</th>
-            <th>Type</th>
-            <th className="text-right">APR</th>
-            <th className="text-right" title="Monthly interest ($) — click to edit actual or view APR estimate (*)">Interest Paid</th>
-            <th className="text-right">Principal Paid</th>
-            <th className="text-right">Prev Bal</th>
-            <th className="text-right">Diff</th>
-            <th className="text-right">Cur Bal</th>
-            <th className="text-right">Due Amt</th>
-            <th className="text-right" title="Editable issuer statement minimum payment ($)">True Min$</th>
-            <th title="Sorted chronologically by Due Date ascending">Due Date ▴</th>
-            <th className="text-right" title="Recommended monthly payment (interest + 2% principal)">Recomm.</th>
-            {showProposedCol && <th className="text-right">Prop.</th>}
-            <th className="text-right">Paid Amt</th>
-            <th>Date Paid</th>
-            <th>Tran #</th>
-            <th>Status</th>
-            <th>
+            {renderSortableTh('name', `Bill (${visibleBills.length})`, {
+              className: 'sticky left-0 z-20 min-w-[104px] max-w-[122px]',
+            })}
+            {renderSortableTh('type', 'Type')}
+            {renderSortableTh('apr', 'APR', { className: 'text-right' })}
+            {renderSortableTh('estInterest', 'Interest Paid', {
+              className: 'text-right',
+              title: 'Monthly interest ($) — click cell to edit actual or view APR estimate (*)',
+            })}
+            {renderSortableTh('estPrincipal', 'Principal Paid', { className: 'text-right' })}
+            {renderSortableTh('previousBalance', 'Prev Bal', { className: 'text-right' })}
+            {renderSortableTh('diff', 'Diff', { className: 'text-right' })}
+            {renderSortableTh('currentBalance', 'Cur Bal', { className: 'text-right' })}
+            {renderSortableTh('amount', 'Due Amt', { className: 'text-right' })}
+            {renderSortableTh('trueMin', 'True Min$', {
+              className: 'text-right',
+              title: 'Editable issuer statement minimum payment ($)',
+            })}
+            {renderSortableTh('due', 'Due Date', { title: 'Sort chronologically by Due Date' })}
+            {renderSortableTh('recommended', 'Recomm.', {
+              className: 'text-right',
+              title: 'Recommended monthly payment (interest + 2% principal)',
+            })}
+            {showProposedCol && renderSortableTh('proposed', 'Prop.', { className: 'text-right' })}
+            {renderSortableTh('paidAmount', 'Paid Amt', { className: 'text-right' })}
+            {renderSortableTh('paidDate', 'Date Paid')}
+            {renderSortableTh('transactionNumber', 'Tran #')}
+            {renderSortableTh('status', 'Status')}
+            <th
+              aria-sort={billSort.key === 'payMore' ? (billSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+            >
               <button
                 type="button"
+                onClick={() => setBillSort((s) => nextSortState(s, 'payMore'))}
                 onMouseEnter={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
                   setPayMoreTip({
                     label: 'Pay More Guidance',
                     tone: 'info',
                     summary:
-                      'Shows whether the due or paid amount is actually paying down principal vs mostly covering monthly interest. Hover any row badge for bill-specific numbers.',
+                      'Shows whether the due or paid amount is actually paying down principal vs mostly covering monthly interest. Hover any row badge for bill-specific numbers. Click header to sort asc/desc.',
                     interest: gridTotals.estInterest,
                     paid: gridTotals.paidAmt,
                     due: gridTotals.dueAmt,
@@ -632,7 +766,7 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                     label: 'Pay More Guidance',
                     tone: 'info',
                     summary:
-                      'Shows whether the due or paid amount is actually paying down principal vs mostly covering monthly interest. Hover any row badge for bill-specific numbers.',
+                      'Shows whether the due or paid amount is actually paying down principal vs mostly covering monthly interest. Hover any row badge for bill-specific numbers. Click header to sort asc/desc.',
                     interest: gridTotals.estInterest,
                     paid: gridTotals.paidAmt,
                     due: gridTotals.dueAmt,
@@ -644,20 +778,20 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                   });
                 }}
                 onBlur={() => setPayMoreTip(null)}
-                className="inline-flex cursor-help items-center gap-0.5 font-bold hover:text-cyan-600 dark:hover:text-cyan-300"
+                className="inline-flex cursor-pointer items-center gap-0.5 font-bold hover:text-cyan-600 dark:hover:text-cyan-300"
               >
-                Pay More
+                Pay More{sortArrow(billSort, 'payMore')}
                 <Info className="h-2.5 w-2.5 opacity-80" />
               </button>
             </th>
-            <th className="text-right">Credit Line</th>
-            <th className="text-right">Avail. Credit</th>
-            <th className="text-right">% Cr</th>
-            <th>Notes</th>
+            {renderSortableTh('creditLimit', 'Credit Line', { className: 'text-right' })}
+            {renderSortableTh('availableCredit', 'Avail. Credit', { className: 'text-right' })}
+            {renderSortableTh('utilization', '% Cr', { className: 'text-right' })}
+            {renderSortableTh('notes', 'Notes')}
             {(showAllCols || showExtraCols) && (
               <>
-                <th>Exp. Payoff</th>
-                <th className="text-right">With Due</th>
+                {renderSortableTh('expectedPayoff', 'Exp. Payoff')}
+                {renderSortableTh('balanceWithDue', 'With Due', { className: 'text-right' })}
               </>
             )}
             <th className="text-center">Act</th>
@@ -2080,17 +2214,49 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
               <table className="spreadsheet-table text-left text-xs">
                 <thead className="bg-[#edeae2] text-[#4a463f] dark:bg-slate-800 dark:text-slate-300">
                   <tr>
-                    <th className="p-2.5">Bill</th>
-                    <th className="p-2.5">Type</th>
-                    <th className="p-2.5">Due Date</th>
-                    <th className="p-2.5">Window</th>
-                    <th className="p-2.5 text-right">Amount Due</th>
-                    <th className="p-2.5 text-right">Current Balance</th>
-                    <th className="p-2.5">Status</th>
+                    {(
+                      [
+                        ['name', 'Bill', 'p-2.5'],
+                        ['type', 'Type', 'p-2.5'],
+                        ['due', 'Due Date', 'p-2.5'],
+                        ['daysUntil', 'Window', 'p-2.5'],
+                        ['amount', 'Amount Due', 'p-2.5 text-right'],
+                        ['currentBalance', 'Current Balance', 'p-2.5 text-right'],
+                        ['status', 'Status', 'p-2.5'],
+                      ] as const
+                    ).map(([k, lbl, cls]) => (
+                      <th
+                        key={k}
+                        onClick={() => setDueSixSort((s) => nextSortState(s, k))}
+                        aria-sort={dueSixSort.key === k ? (dueSixSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                        title="Click to sort ascending / descending"
+                        className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                      >
+                        {lbl}
+                        {sortArrow(dueSixSort, k)}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-                  {dueWithin6Days.bills.map((b) => (
+                  {sortByColumn(dueWithin6Days.bills, dueSixSort, (b, k) => {
+                    switch (k) {
+                      case 'name':
+                        return b.name;
+                      case 'type':
+                        return b.type;
+                      case 'due':
+                        return b.due;
+                      case 'daysUntil':
+                        return b.daysUntil;
+                      case 'amount':
+                        return toNum(b.amount);
+                      case 'currentBalance':
+                        return toNum(b.currentBalance);
+                      case 'status':
+                        return b.status;
+                    }
+                  }).map((b) => (
                     <tr
                       key={b.id}
                       onClick={() => {

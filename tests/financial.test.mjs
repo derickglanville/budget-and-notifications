@@ -21,6 +21,7 @@ import {
   sortBillsByDueDate,
 } from '../src/utils/billMath.ts';
 import { escapeCSVCell, escapeHTML } from '../src/utils/money.ts';
+import { nextSortState, sortArrow, sortByColumn } from '../src/utils/tableSort.ts';
 import {
   analyzeGaugeZoneProgression,
   analyzeOilReadings,
@@ -1024,4 +1025,37 @@ test('summarizeSqliteQueryOutcome computes KPI stats, status breakdown, and visu
   assert.equal(outcome.statusBreakdown?.segments[0].count, 2);
   assert.match(outcome.narrative, /Returned 3 rows across 6 columns in 4 ms/);
   assert.match(outcome.narrative, /\$17,813\.88/);
+});
+
+test('tableSort nextSortState, sortByColumn, and sortArrow sort asc/desc with blanks last', () => {
+  const initial = { key: 'due', dir: 'asc' };
+  assert.deepEqual(nextSortState(initial, 'due'), { key: 'due', dir: 'desc' });
+  assert.deepEqual(nextSortState(initial, 'apr'), { key: 'apr', dir: 'asc' });
+  assert.equal(sortArrow(initial, 'due'), ' ▴');
+  assert.equal(sortArrow({ key: 'due', dir: 'desc' }, 'due'), ' ▾');
+  assert.equal(sortArrow(initial, 'apr'), '');
+
+  const rows = [
+    { name: 'Lowe\'s', apr: 31.99, bal: 4009.01, paidDate: '2026-12-02' },
+    { name: 'Third Federal', apr: null, bal: 18500, paidDate: '' },
+    { name: 'Citizen Bank', apr: 18.49, bal: 4920.09, paidDate: '2026-12-05' },
+  ];
+
+  const byAprAsc = sortByColumn(rows, { key: 'apr', dir: 'asc' }, (r) => r.apr);
+  assert.deepEqual(
+    byAprAsc.map((r) => r.name),
+    ['Citizen Bank', 'Lowe\'s', 'Third Federal']
+  );
+
+  const byAprDesc = sortByColumn(rows, { key: 'apr', dir: 'desc' }, (r) => r.apr);
+  assert.deepEqual(
+    byAprDesc.map((r) => r.name),
+    ['Lowe\'s', 'Citizen Bank', 'Third Federal']
+  );
+
+  const byPaidDesc = sortByColumn(rows, { key: 'paidDate', dir: 'desc' }, (r) => r.paidDate);
+  assert.deepEqual(
+    byPaidDesc.map((r) => r.name),
+    ['Citizen Bank', 'Lowe\'s', 'Third Federal']
+  );
 });

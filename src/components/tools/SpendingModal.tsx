@@ -33,6 +33,7 @@ import type { BankTransaction, MonthlyBudget, SpendingPlanItem } from '../../typ
 import { DEFAULT_ADMIN_MBF } from '../../utils/billMath.ts';
 import { addMonthsYM, formatDateNY, formatDateTimeNY, formatMonthLabel } from '../../utils/dates.ts';
 import { escapeCSVCell, formatUSD, toNum } from '../../utils/money.ts';
+import { nextSortState, sortArrow, sortByColumn, type SortState } from '../../utils/tableSort.ts';
 import {
   analyzeSpendingAnomalies,
   getEffectiveCategory,
@@ -76,6 +77,14 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
   const [descFilter, setDescFilter] = useState('ALL');
+  const [txSort, setTxSort] = useState<SortState<'date' | 'description' | 'category' | 'deposit' | 'deduct' | 'balance'>>({
+    key: 'date',
+    dir: 'desc',
+  });
+  const [cardSort, setCardSort] = useState<SortState<'name' | 'prevBalance' | 'curBalance' | 'change' | 'status'>>({
+    key: 'curBalance',
+    dir: 'desc',
+  });
   const [newCategoryName, setNewCategoryName] = useState('');
   const [addingCatForTxId, setAddingCatForTxId] = useState<string | null>(null);
   const [inlineRowCategoryName, setInlineRowCategoryName] = useState('');
@@ -170,7 +179,7 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
 
   const filteredTx = useMemo(() => {
     const q = search.trim();
-    return transactions.filter((t) => {
+    const list = transactions.filter((t) => {
       const effCat = getEffectiveCategory(t, overrides);
       if (catFilter !== 'ALL' && effCat !== catFilter) return false;
       if (descFilter !== 'ALL' && t.description !== descFilter) return false;
@@ -180,7 +189,28 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
       }
       return true;
     });
-  }, [catFilter, descFilter, overrides, search, transactions]);
+    return sortByColumn(
+      list,
+      txSort,
+      (t, key) => {
+        switch (key) {
+          case 'date':
+            return t.date || '';
+          case 'description':
+            return t.description || '';
+          case 'category':
+            return getEffectiveCategory(t, overrides);
+          case 'deposit':
+            return t.deposit !== null && t.deposit !== undefined ? toNum(t.deposit) : null;
+          case 'deduct':
+            return t.deduct !== null && t.deduct !== undefined ? Math.abs(toNum(t.deduct)) : null;
+          case 'balance':
+            return t.balance !== null && t.balance !== undefined ? toNum(t.balance) : null;
+        }
+      },
+      (a, b) => Number(a.sheetRow || 0) - Number(b.sheetRow || 0)
+    );
+  }, [catFilter, descFilter, overrides, search, transactions, txSort]);
 
   const summary = useMemo(
     () => summarizeSpending(filteredTx, allCategoryOptions, overrides),
@@ -530,15 +560,30 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
         <table className="spreadsheet-table w-full text-left text-xs">
           <thead className="bg-[#edeae2] text-[#4a463f] dark:bg-slate-800 dark:text-slate-200">
             <tr>
-              <th className="p-2.5">Card</th>
-              <th className="p-2.5 text-right">{prevMonthYM}</th>
-              <th className="p-2.5 text-right">{month}</th>
-              <th className="p-2.5 text-right">Change</th>
-              <th className="p-2.5">Status</th>
+              {(
+                [
+                  ['name', 'Card', 'p-2.5'],
+                  ['prevBalance', prevMonthYM, 'p-2.5 text-right'],
+                  ['curBalance', month, 'p-2.5 text-right'],
+                  ['change', 'Change', 'p-2.5 text-right'],
+                  ['status', 'Status', 'p-2.5'],
+                ] as const
+              ).map(([k, lbl, cls]) => (
+                <th
+                  key={k}
+                  onClick={() => setCardSort((s) => nextSortState(s, k, k === 'name' || k === 'status' ? 'asc' : 'desc'))}
+                  aria-sort={cardSort.key === k ? (cardSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  title="Click to sort ascending / descending"
+                  className={`${cls} cursor-pointer select-none hover:text-[#1f7a4c] dark:hover:text-teal-300`}
+                >
+                  {lbl}
+                  {sortArrow(cardSort, k)}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#e3dfd4] tabular-nums dark:divide-slate-800">
-            {cardProgress.rows.map((r) => (
+            {sortByColumn(cardProgress.rows, cardSort, (r, k) => r[k]).map((r) => (
               <tr key={r.key} className="hover:bg-[#efece4] dark:hover:bg-slate-800/40">
                 <td className="p-2.5 font-semibold">
                   {r.name}
@@ -1513,9 +1558,23 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
               <table className="spreadsheet-table text-left text-xs">
                 <thead className="sticky top-0 z-10">
                   <tr>
-                    <th className="whitespace-nowrap">Date</th>
+                    <th
+                      onClick={() => setTxSort((s) => nextSortState(s, 'date', 'desc'))}
+                      aria-sort={txSort.key === 'date' ? (txSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      title="Click to sort Date ascending / descending"
+                      className="cursor-pointer select-none whitespace-nowrap hover:text-[#1f7a4c] dark:hover:text-teal-300"
+                    >
+                      Date{sortArrow(txSort, 'date')}
+                    </th>
                     <th className="min-w-[280px]">
-                      <div className="mb-1 text-[11px] font-semibold">Bank description</div>
+                      <button
+                        type="button"
+                        onClick={() => setTxSort((s) => nextSortState(s, 'description', 'asc'))}
+                        className="mb-1 inline-flex cursor-pointer items-center text-[11px] font-semibold hover:text-[#1f7a4c] dark:hover:text-teal-300"
+                        title="Click to sort Bank description ascending / descending"
+                      >
+                        Bank description{sortArrow(txSort, 'description')}
+                      </button>
                       <div className="flex flex-col gap-1 sm:flex-row sm:items-center">
                         <div className="relative flex-1">
                           <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
@@ -1547,7 +1606,14 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                       </div>
                     </th>
                     <th className="min-w-[170px]">
-                      <div className="mb-1 text-[11px] font-semibold">Category</div>
+                      <button
+                        type="button"
+                        onClick={() => setTxSort((s) => nextSortState(s, 'category', 'asc'))}
+                        className="mb-1 inline-flex cursor-pointer items-center text-[11px] font-semibold hover:text-[#1f7a4c] dark:hover:text-teal-300"
+                        title="Click to sort Category ascending / descending"
+                      >
+                        Category{sortArrow(txSort, 'category')}
+                      </button>
                       <select
                         value={catFilter}
                         onChange={(e) => setCatFilter(e.target.value)}
@@ -1560,9 +1626,30 @@ export const SpendingModal: React.FC<{ open: boolean; onClose: () => void }> = (
                         ))}
                       </select>
                     </th>
-                    <th className="whitespace-nowrap text-right">Deposit</th>
-                    <th className="whitespace-nowrap text-right">Deduct</th>
-                    <th className="whitespace-nowrap text-right">Balance</th>
+                    <th
+                      onClick={() => setTxSort((s) => nextSortState(s, 'deposit', 'desc'))}
+                      aria-sort={txSort.key === 'deposit' ? (txSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      title="Click to sort Deposit ascending / descending"
+                      className="cursor-pointer select-none whitespace-nowrap text-right hover:text-[#1f7a4c] dark:hover:text-teal-300"
+                    >
+                      Deposit{sortArrow(txSort, 'deposit')}
+                    </th>
+                    <th
+                      onClick={() => setTxSort((s) => nextSortState(s, 'deduct', 'desc'))}
+                      aria-sort={txSort.key === 'deduct' ? (txSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      title="Click to sort Deduct ascending / descending"
+                      className="cursor-pointer select-none whitespace-nowrap text-right hover:text-[#1f7a4c] dark:hover:text-teal-300"
+                    >
+                      Deduct{sortArrow(txSort, 'deduct')}
+                    </th>
+                    <th
+                      onClick={() => setTxSort((s) => nextSortState(s, 'balance', 'desc'))}
+                      aria-sort={txSort.key === 'balance' ? (txSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      title="Click to sort Balance ascending / descending"
+                      className="cursor-pointer select-none whitespace-nowrap text-right hover:text-[#1f7a4c] dark:hover:text-teal-300"
+                    >
+                      Balance{sortArrow(txSort, 'balance')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="tabular-nums">
