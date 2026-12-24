@@ -808,9 +808,9 @@ export const MonthlyBillsView: React.FC<MonthlyBillsViewProps> = ({ onOpenTool, 
                       className={`inline-block rounded-full px-1 py-0 text-[10.5px] font-bold ${
                         m.apr >= 24
                           ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                          : m.apr >= 15
+                          : m.apr >= 19
                           ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                          : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                          : 'bg-green-500/35 text-green-950 border border-green-500/50 dark:bg-green-500/35 dark:text-green-100 dark:border-green-400/50'
                       }`}
                     >
                       {m.apr}%
