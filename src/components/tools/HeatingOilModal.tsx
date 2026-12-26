@@ -35,7 +35,7 @@ import type { OilUse7DayBar } from '../../utils/oilMath.ts';
 import { Modal } from '../layout/Modal.tsx';
 import { TankProjectionModal } from './TankProjectionModal.tsx';
 
-const DEFAULT_GAUGE_PHOTO_FOLDER = 'C:\\Software Developement\\ChatGPT Codex\\Patrick Glanville\\Oil Tank Photos';
+const DEFAULT_GAUGE_PHOTO_FOLDER = 'C:\\Software Developement\\ChatGPT Codex\\Patrick Glanville\\Home Heating Oil\\Tank Level';
 
 type OilTab =
   | 'overview'
